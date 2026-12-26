@@ -1,6 +1,6 @@
 # The Homebrew Channel (reborn)
 
-[![CI](https://github.com/Monsterray/hbc-reborn/actions/workflows/ci.yml/badge.svg)](https://github.com/Monsterray/hbc-reborn/actions/workflows/ci.yml)
+[![CI](https://github.com/Reneetjuh21/hbc-reborn/actions/workflows/ci.yml/badge.svg)](https://github.com/Reneetjuh21/hbc-reborn/actions/workflows/ci.yml)
 
 A maintained fork of [The Homebrew Channel](https://github.com/fail0verflow/hbc)
 for the Nintendo Wii. It builds with current devkitPro on Windows, Linux, and
