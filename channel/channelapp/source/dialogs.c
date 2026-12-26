@@ -100,6 +100,9 @@ void dialogs_theme_reinit (void) {
 	caption_badge_on = _("On");
 
 	string_about_pre =
+		"New versions, to install yourself:\n"
+		PROJECT_URL "\n\n"
+
 		"Credits\n\n"
 
 		"The Homebrew Channel was made possible by the following people:\n\n"

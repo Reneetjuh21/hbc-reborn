@@ -42,10 +42,6 @@
 #include "usbstart.h"
 #include "usbguard.h"
 #include "zmem.h"
-#ifdef ENABLE_UPDATES
-#include "http.h"
-#include "update.h"
-#endif
 #include "i18n.h"
 #include "dvd.h"
 #include "panic.h"
@@ -382,11 +378,6 @@ void main_real(void) {
 	s8 clicked;
 	s16 mm;
 
-#ifdef ENABLE_UPDATES
-	s16 update_check = -1;
-	bool update_in_progress = false;
-	bool update_available = false;
-#endif
 
 	app_entry *app_sel;
 	bool loading = false;
@@ -422,9 +413,6 @@ void main_real(void) {
 	// After the settings: they name the avatar's Mii.
 	BOOTLOG_VOID("avatar_init", avatar_init(settings.avatar_mii));
 
-#ifdef ENABLE_UPDATES
-	update_check = 60;
-#endif
 
 	app_sel = NULL;
 	mark("settings");
@@ -440,9 +428,6 @@ void main_real(void) {
 		 IOS_GetRevision());
 	view_bubbles = true;
 
-#ifdef ENABLE_UPDATES
-	http_init ();
-#endif
 
 	fhw = font_get_y_spacing(FONT_MEMO);
 
@@ -656,29 +641,6 @@ void main_real(void) {
 			if (bd & PADS_NET_INIT)
 				loader_tcp_init ();
 
-#ifdef ENABLE_UPDATES
-			if (loader_tcp_initialized () && (update_check > 0))
-				update_check--;
-
-			if (update_check == 0) {
-				update_check = -1;
-				update_in_progress = update_signal ();
-			}
-
-			if (update_in_progress) {
-				if (!loading && !update_busy(&update_available))
-					update_in_progress = false;
-			}
-
-			if (update_available) {
-				update_available = false;
-
-				reloced = update_execute (v_current, &ep);
-				should_exit = reloced;
-
-				continue;
-			}
-#endif
 			// The Mii playground, asked for by the PC (HBCB p); from the
 			// HOME menu above.
 			if (miiplay_asked()) {
@@ -979,9 +941,6 @@ void main_real(void) {
 	// again over the app, the stub or libogc's unfinished state.
 	if (!loader_deinit ())
 		loader_tcp_park ();
-#ifdef ENABLE_UPDATES
-        http_deinit ();
-#endif
 	app_entry_deinit ();
 
 	gfx_deinit ();

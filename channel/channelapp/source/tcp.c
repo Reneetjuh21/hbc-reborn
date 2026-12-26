@@ -86,63 +86,6 @@ s32 tcp_socket (void) {
 	return s;
 }
 
-s32 tcp_connect (char *host, u16 port) {
-	struct hostent *hp;
-	struct sockaddr_in sa;
-	s32 s, res;
-	s64 t;
-
-	hp = net_gethostbyname (host);
-	if (!hp || !(hp->h_addrtype == PF_INET)) {
-		gprintf ("net_gethostbyname failed: %d\n", errno);
-		return errno;
-	}
-
-	s = tcp_socket ();
-	if (s < 0)
-		return s;
-
-	memset (&sa, 0, sizeof (struct sockaddr_in));
-	sa.sin_family= PF_INET;
-	sa.sin_len = sizeof (struct sockaddr_in);
-	sa.sin_port= htons (port);
-	memcpy ((char *) &sa.sin_addr, hp->h_addr_list[0], hp->h_length);
-
-	t = gettime ();
-	while (true) {
-		if (ticks_to_millisecs (diff_ticks (t, gettime ())) >
-				TCP_CONNECT_TIMEOUT) {
-			gprintf ("tcp_connect timeout\n");
-			net_close (s);
-
-			return -ETIMEDOUT;
-		}
-
-		res = net_connect (s, (struct sockaddr *) &sa,
-							sizeof (struct sockaddr_in));
-
-		if (res < 0) {
-			if (res == -EISCONN)
-				break;
-
-			if (res == -EINPROGRESS || res == -EALREADY) {
-				usleep (20 * 1000);
-
-				continue;
-			}
-
-			gprintf ("net_connect failed: %d\n", res);
-			net_close (s);
-
-			return res;
-		}
-
-		break;
-	}
-
-	return s;
-}
-
 s32 tcp_listen (u16 port, s32 backlog) {
 	s32 s, res;
 	u32 reuse = 1;

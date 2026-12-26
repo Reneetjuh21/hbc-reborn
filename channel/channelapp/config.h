@@ -9,7 +9,6 @@
 
 #define ENABLE_WIDESCREEN
 #define ENABLE_SCREENSHOTS
-//#define ENABLE_UPDATES
 //#define FORCE_LANG CONF_LANG_JAPANESE
 
 #ifdef DEBUG_APP
@@ -35,12 +34,9 @@ void memstats(int reset);
 // debug build's chatter and compiles to nothing in a release.
 #define hlog(...) printf(__VA_ARGS__)
 
-#define UPDATE_URL "http://example.com/update.sxml"
-#define UPDATE_PUBLIC_KEY \
-	"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" \
-	"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" \
-	"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" \
-	"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+// Where new versions are, for About and the HOME menu: HBC does not look for
+// them itself. The menu has room for about 38 characters.
+#define PROJECT_URL "github.com/Monsterray/hbc-reborn"
 
 #define USBGECKO_CHANNEL 1
 
@@ -122,7 +118,6 @@ void memstats(int reset);
 
 #define MAX_ENTRIES 1024
 
-#define TCP_CONNECT_TIMEOUT 5000
 #define TCP_BLOCK_SIZE (16 * 1024)
 #define TCP_BLOCK_RECV_TIMEOUT 10000
 #define TCP_BLOCK_SEND_TIMEOUT 4000
@@ -145,18 +140,11 @@ void memstats(int reset);
 #define LD_MAX_SIZE (LD_MAX_ADDR - LD_MIN_ADDR)
 #define LD_ARGS_ADDR (LD_MAX_ADDR + 1)
 
-#define HTTP_THREAD_STACKSIZE (1024 * 8)
-#define HTTP_THREAD_PRIO 48
-#define HTTP_TIMEOUT 30000
-
 #define MANAGE_THREAD_STACKSIZE (1024 * 16)
 #define MANAGE_THREAD_PRIO 48
 
 #define APPENTRY_THREAD_STACKSIZE (1024 * 16)
 #define APPENTRY_THREAD_PRIO 62
-
-#define UPDATE_THREAD_STACKSIZE (1024 * 8)
-#define UPDATE_THREAD_PRIO 58
 
 #define FORCE_INLINE __attribute__((always_inline))
 

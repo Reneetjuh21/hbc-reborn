@@ -75,6 +75,7 @@ static hbc_agent_item hbc_items[] = {
 	{ "Version", version_text, NULL, NULL, 0 },
 	{ "IOS", ios_text, NULL, NULL, 0 },
 	{ "Network", network_text, NULL, NULL, 0 },
+	{ "New versions", PROJECT_URL, NULL, NULL, 0 },
 	{ "About", NULL, pick, (void *) HOME_ABOUT, HBC_AGENT_ITEM_CLOSE },
 	{ "Launch BootMii", NULL, pick, (void *) HOME_BOOTMII, HBC_AGENT_ITEM_CLOSE },
 	{ "Exit to System Menu", NULL, pick, (void *) HOME_SYSTEM_MENU, HBC_AGENT_ITEM_CLOSE },
@@ -83,7 +84,7 @@ static hbc_agent_item hbc_items[] = {
 	{ "Save Mii faces", NULL, save_mii_faces, NULL, 0 },
 	{ "Mii playground", NULL, pick, (void *) HOME_PLAYGROUND, HBC_AGENT_ITEM_CLOSE },
 };
-#define BOOTMII_ITEM 4
+#define BOOTMII_ITEM 5
 
 // ---- Exit and DEV hooks --------------------------------------------------
 
