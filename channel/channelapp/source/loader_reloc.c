@@ -183,6 +183,26 @@ static s8 is_valid_elf (const u8 *addr, u32 size) {
 	return 1;
 }
 
+// Where a physical, cached or uncached address is in the cached mapping.
+static u32 cached (u32 addr) {
+	return (addr & 0x3FFFFFFF) | 0x80000000;
+}
+
+// As dol_entry_ok: the entry point lies in what the file itself puts in
+// memory. Not in the rest of a segment (p_memsz), which holds no code yet.
+static bool elf_entry_ok (u32 entry, const Elf32_Phdr *phdrs, int count) {
+	int i;
+
+	for (i = 0; i < count; i++) {
+		u32 start = cached (phdrs[i].p_paddr);
+
+		if (phdrs[i].p_type == PT_LOAD && entry >= start &&
+				entry - start < phdrs[i].p_filesz)
+			return true;
+	}
+	return false;
+}
+
 static bool reloc_elf (entry_point *ep, const u8 *addr, u32 size,
 					   bool check_overlap) {
 	Elf32_Ehdr *ehdr;
@@ -207,13 +227,17 @@ static bool reloc_elf (entry_point *ep, const u8 *addr, u32 size,
 
 	phdrs = (Elf32_Phdr*)(addr + ehdr->e_phoff);
 
+	if (!elf_entry_ok (cached (ehdr->e_entry), phdrs, ehdr->e_phnum)) {
+		gprintf ("ELF entry point 0x%08x is in no segment\n", ehdr->e_entry);
+		return false;
+	}
+
 	for(i=0;i<ehdr->e_phnum;i++) {
 
 		if(phdrs[i].p_type != PT_LOAD) {
 			gprintf("skip PHDR %d of type %d\n", i, phdrs[i].p_type);
 		} else {
-			phdrs[i].p_paddr &= 0x3FFFFFFF;
-			phdrs[i].p_paddr |= 0x80000000;
+			phdrs[i].p_paddr = cached (phdrs[i].p_paddr);
 
 			gprintf ("PHDR %d 0x%08x [0x%x] -> 0x%08x [0x%x] <", i,
 			         phdrs[i].p_offset, phdrs[i].p_filesz,
@@ -258,7 +282,7 @@ static bool reloc_elf (entry_point *ep, const u8 *addr, u32 size,
 		}
 	}
 
-	*ep = (entry_point) ((ehdr->e_entry & 0x3FFFFFFF) | 0x80000000);
+	*ep = (entry_point) cached (ehdr->e_entry);
 
 	return true;
 }

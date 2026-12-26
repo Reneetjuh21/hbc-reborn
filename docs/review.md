@@ -105,9 +105,9 @@ The keyboard works but needs a lot more bindings to feel right (Monty,
 
 Carried over from the 1.1.x review and not re-checked since; some may be done.
 
-1. Add malformed ELF/DOL and XML runtime regression inputs, plus a durable
+1. Add malformed XML runtime regression inputs, plus a durable
    forced-short-write Gecko check. They should fail cleanly and keep a normal
-   DOL launch working.
+   DOL launch working. (Malformed ELF/DOL: `tests/host/test_loader_reloc.py`.)
 2. Port the auxiliary PyWii inspection and disc tools to Python 3 when they
    are needed. The documented retail WAD path already runs under Python 3.
 3. Add an isolated Dolphin smoke-test helper for the channel DOL and installed
