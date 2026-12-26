@@ -206,6 +206,14 @@ def app_output(wii):
     return argv, ios, ahbprot, text
 
 
+def list_layout(wii):
+    """The one-column app list, which these tests count rows in (2 changes
+    the layout; HBC starts with the grid)."""
+    if hbc.status(wii)["options"]["layout"] != "list":
+        hbc.send_buttons(wii, "2")
+        wait_until(lambda: hbc.status(wii)["options"]["layout"] == "list", 10)
+
+
 def launch(wii, pad, out, folder, row, by_pointer):
     """Open the app's dialog from the list and press Load."""
     before = kept_log(wii)
@@ -259,6 +267,7 @@ def main():
         listed = hbc.status(wii)["app_list"]
         print(f"list ({listed['sort']}): {listed['order'][:5]}", flush=True)
         check(listed["order"][:3] == list(APPS), "the three test apps first, A B C")
+        list_layout(wii)
         # Leave the pointer below the rows while the list is pictured.
         pad.send(f"stick 0 {LOAD}; wait 3")
         time.sleep(2)

@@ -157,6 +157,9 @@ def dev_hbc():
     while patient(status)["device"] != "sd" and time.monotonic() < deadline:
         time.sleep(0.5)
     time.sleep(2)
+    if options()["layout"] != "list":   # ROWS are the list's; HBC starts with the grid
+        patient(hbc.send_buttons, wii, "2")
+        time.sleep(2)
 
 
 def send_identical(data):

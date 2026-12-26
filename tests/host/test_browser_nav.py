@@ -46,7 +46,11 @@ int main(void) {
     assert(browser_edge_step(21, 22, 4, 5, BN_RIGHT) == 21);
     assert(browser_edge_step(4, 12, 1, 5, BN_RIGHT) == 9);
     assert(browser_edge_step(9, 12, 1, 5, BN_RIGHT) == 11);
-    for (columns = 1; columns <= 4; ++columns) {
+    // The full-screen grid: 4 rows of 4 (4:3) or 5 (16:9).
+    assert(browser_edge_step(7, 40, 4, 4, BN_RIGHT) == 20);
+    assert(browser_edge_step(9, 45, 5, 4, BN_RIGHT) == 25);
+    assert(browser_edge_step(25, 45, 5, 4, BN_LEFT) == 9);
+    for (columns = 1; columns <= 5; ++columns) {
         for (count = 1; count <= 65; ++count) {
             for (selected = 0; selected < count; ++selected) {
                 int left = browser_edge_step(selected, count, columns, 5, BN_LEFT);

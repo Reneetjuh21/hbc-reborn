@@ -107,8 +107,6 @@ void memstats(int reset);
 
 #define APP_ENTRY_ICON_X 8
 #define APP_ENTRY_ICON_Y 8
-#define GRID_APP_ENTRY_ICON_X 8
-#define GRID_APP_ENTRY_ICON_Y 8
 #define APP_ENTRY_ICON_WIDTH 128
 #define APP_ENTRY_ICON_HEIGHT 48
 #define APP_ENTRY_TEXT1_X 156

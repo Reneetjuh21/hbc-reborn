@@ -363,7 +363,7 @@ bool settings_load(void) {
 
 	settings.device = -1;
 	settings.sort_order = 0;
-	settings.browse_mode = 0;
+	settings.browse_mode = 1;   // the grid
 	settings.progress_arc = 0;
 	settings.edge_paging = 0;
 	settings.new_badges = 0;
@@ -423,7 +423,7 @@ bool settings_load(void) {
 
 	settings.device = _get_elem_int(node, "device", -1);
 	settings.sort_order = _get_elem_int(node, "sort_order", 0);
-	settings.browse_mode = _get_elem_int(node, "browse_mode", 0);
+	settings.browse_mode = _get_elem_int(node, "browse_mode", 1);
 	settings.progress_arc = _get_elem_int(node, "progress_arc", 0) == 1;
 	settings.edge_paging = _get_elem_int(node, "edge_paging", 0) == 1;
 	settings.new_badges = _get_elem_int(node, "new_badges", 0) == 1;

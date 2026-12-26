@@ -23,6 +23,8 @@ void browser_theme_reinit(void);
 void browser_gen_view(browser_action action, const app_entry *app);
 bool browser_set_focus(u32 bd, u32 bh);
 void browser_reset_repeat(void);
+// Each frame, before it is drawn, also with an app's details over the list.
+void browser_frame(void);
 app_entry *browser_sel(void);
 void browser_switch_mode(void);
 

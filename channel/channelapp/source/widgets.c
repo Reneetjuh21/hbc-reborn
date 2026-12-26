@@ -39,6 +39,9 @@ typedef struct {
 
 static badge_glow badge_glow_grid, badge_glow_list;
 
+// The theme's grid pictures at the grid's tile size.
+static gfx_entity grid_tile, grid_tile_focus;
+
 // A white RGBA8 pixel with coverage a. GX RGBA8 is 4x4 tiles, each with an
 // AR plane and a GB plane.
 static void badge_pixel(u8 *pixels, int w, int x, int y, u8 a) {
@@ -119,12 +122,16 @@ static void badge_theme_reinit(void) {
 	badge_gen_pill(&badge_pills[BADGE_NEW], _("New"));
 	badge_gen_pill(&badge_pills[BADGE_UPDATED], _("Updated"));
 	badge_gen_glow(&badge_glow_grid, theme_gfx[THEME_GRID_APP_ENTRY]);
+	badge_glow_grid.entity.w = GRID_TILE_W;
+	badge_glow_grid.entity.h = GRID_TILE_H;
 	badge_gen_glow(&badge_glow_list, theme_gfx[THEME_APP_ENTRY]);
 }
 
 void widgets_theme_reinit (void) {
 	app_entry_default_description = _("<no description>");
 	badge_theme_reinit();
+	gfx_resized(&grid_tile, theme_gfx[THEME_GRID_APP_ENTRY], GRID_TILE_W, GRID_TILE_H);
+	gfx_resized(&grid_tile_focus, theme_gfx[THEME_GRID_APP_ENTRY_FOCUS], GRID_TILE_W, GRID_TILE_H);
 }
 
 void widgets_init (void) {
@@ -490,64 +497,70 @@ static void widget_new_badge(widget *w, const app_entry *entry, badge_glow *glow
 		gfx_qe_entity(&l->gfx_entries[n++], (gfx_entity *) &glow->entity, 0, 0, GLOW_Z, colors->fill);
 }
 
+// name, or as much of it as fits width with "..." after it.
+static void fit_name(char *out, size_t size, const char *name, u16 width) {
+	int len;
+
+	snprintf(out, size, "%s", name);
+	if (strlen(name) < size && font_get_char_count(FONT_APPDESC, name, width) ==
+			font_get_char_count(FONT_APPDESC, name, 0xffff))
+		return;
+	for (len = strlen(out); len > 0; --len) {
+		// Not inside a UTF-8 character, nor after a space.
+		if ((name[len] & 0xc0) == 0x80 || name[len - 1] == ' ' || (size_t) len + 4 > size)
+			continue;
+		snprintf(out, size, "%.*s...", len, name);
+		if (font_get_char_count(FONT_APPDESC, out, width) ==
+				font_get_char_count(FONT_APPDESC, out, 0xffff))
+			return;
+	}
+}
+
+static void one_entity(widget_layer *l, u32 flags, u32 flags_invert, gfx_entity *e,
+						s16 x, s16 y, s16 z, u32 color) {
+	l->flags = flags;
+	l->flags_invert = flags_invert;
+	l->gfx_entry_count = 1;
+	l->gfx_entries = (gfx_queue_entry *) pmalloc (sizeof (gfx_queue_entry));
+	gfx_qe_entity (&l->gfx_entries[0], e, x, y, z, color);
+}
+
 void widget_grid_app_entry(widget *w, s16 x, s16 y, s16 z,
 						   const app_entry *entry) {
-
+	const char *name = entry->meta && entry->meta->name ? entry->meta->name : entry->dirname;
+	char text[96];
 	widget_layer *l;
+	u16 icon_y = 10, text_w = GRID_TILE_W - 20;
+	int n;
 
-	if (entry->icon)
-		widget_init(w, WT_APP_ENTRY, true, x, y, z,
-					theme_gfx[THEME_GRID_APP_ENTRY]->w,
-					theme_gfx[THEME_GRID_APP_ENTRY]->h, 5);
-	else
-		widget_init(w, WT_APP_ENTRY, true, x, y, z,
-					theme_gfx[THEME_GRID_APP_ENTRY]->w,
-					theme_gfx[THEME_GRID_APP_ENTRY]->h, 4);
+	widget_init(w, WT_APP_ENTRY, true, x, y, z, GRID_TILE_W, GRID_TILE_H, 5);
 
 	// Enable rumbling for this widget
 	w->flags |= WF_RUMBLE;
 
-	l = &w->layers[0];
-	l->flags = WF_FOCUSED | WF_FLAGS_AND | WF_ENABLED;
-	l->flags_invert = WF_FOCUSED;
-	l->gfx_entry_count = 1;
-	l->gfx_entries = (gfx_queue_entry *)
-						pmalloc (l->gfx_entry_count * sizeof (gfx_queue_entry));
-	gfx_qe_entity (&l->gfx_entries[0], theme_gfx[THEME_GRID_APP_ENTRY],
-					0, 0, 0, COL_DEFAULT);
+	one_entity(&w->layers[0], WF_FOCUSED | WF_FLAGS_AND | WF_ENABLED, WF_FOCUSED,
+				&grid_tile, 0, 0, 0, COL_DEFAULT);
+	one_entity(&w->layers[1], WF_ENABLED, WF_ENABLED,
+				&grid_tile, 0, 0, 0, WIDGET_DISABLED_COLOR);
+	one_entity(&w->layers[2], WF_FOCUSED | WF_FLAGS_AND | WF_ENABLED, 0,
+				&grid_tile_focus, 0, 0, 0, COL_DEFAULT);
 
-	l = &w->layers[1];
-	l->flags = WF_ENABLED;
-	l->flags_invert = WF_ENABLED;
-	l->gfx_entry_count = 1;
-	l->gfx_entries = (gfx_queue_entry *)
-						pmalloc (l->gfx_entry_count * sizeof (gfx_queue_entry));
-
-	gfx_qe_entity (&l->gfx_entries[0], theme_gfx[THEME_GRID_APP_ENTRY],
-					0, 0, 0, WIDGET_DISABLED_COLOR);
-
-	l = &w->layers[2];
-	l->flags = WF_FOCUSED | WF_FLAGS_AND | WF_ENABLED;
+	// The icon and the name; an app without an icon has its name in the middle.
+	fit_name(text, sizeof(text), name, text_w);
+	n = font_get_char_count(FONT_APPDESC, text, text_w);
+	l = &w->layers[3];
+	l->flags = 0;
 	l->flags_invert = 0;
-	l->gfx_entry_count = 1;
-	l->gfx_entries = (gfx_queue_entry *)
-						pmalloc (l->gfx_entry_count * sizeof (gfx_queue_entry));
-	gfx_qe_entity (&l->gfx_entries[0], theme_gfx[THEME_GRID_APP_ENTRY_FOCUS],
-					0, 0, 0, COL_DEFAULT);
-
-	if (entry->icon) {
-		l = &w->layers[3];
-		l->flags = 0;
-		l->flags_invert = 0;
-		l->gfx_entry_count = 1;
-
-		l->gfx_entry_count = 1;
-		l->gfx_entries = (gfx_queue_entry *)
-						pmalloc (l->gfx_entry_count * sizeof (gfx_queue_entry));
-
-		gfx_qe_entity (&l->gfx_entries[0], entry->icon, GRID_APP_ENTRY_ICON_X,
-						APP_ENTRY_ICON_Y, 1, COL_DEFAULT);
-	}
+	l->gfx_entry_count = n + (entry->icon ? 1 : 0);
+	l->gfx_entries = l->gfx_entry_count ? (gfx_queue_entry *)
+						pmalloc (l->gfx_entry_count * sizeof (gfx_queue_entry)) : NULL;
+	if (n)
+		font_plot_string (&l->gfx_entries[0], n, FONT_APPDESC, text, 10,
+						entry->icon ? icon_y + APP_ENTRY_ICON_HEIGHT + 13 : GRID_TILE_H / 2,
+						1, text_w, FA_CENTERED, FA_EM_CENTERED);
+	if (entry->icon)
+		gfx_qe_entity (&l->gfx_entries[n], entry->icon,
+						(GRID_TILE_W - APP_ENTRY_ICON_WIDTH) / 2, icon_y, 1, COL_DEFAULT);
 	widget_new_badge(w, entry, &badge_glow_grid);
 }
 

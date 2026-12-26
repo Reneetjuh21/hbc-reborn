@@ -406,10 +406,9 @@ void main_real(void) {
 	if (BOOTLOG("settings_load", settings_load())) {
 		app_entry_set_prefered(settings.device);
 		app_entry_set_sort(settings.sort_order);
-
-		if (settings.browse_mode == 1)
-			browser_switch_mode();
 	}
+	if (settings.browse_mode == 1)
+		browser_switch_mode();
 	// After the settings: they name the avatar's Mii.
 	BOOTLOG_VOID("avatar_init", avatar_init(settings.avatar_mii));
 
@@ -566,6 +565,7 @@ void main_real(void) {
 		if ((frame % 30) == 0)
 			app_entry_scan();
 
+		browser_frame();
 		view_plot (v_current, DIALOG_MASK_COLOR, &bd, &bh, &bu);
 		// hbc.py keeps getting answers while an app's details or About
 		// show (the app list signals below, once it knows nothing loads).

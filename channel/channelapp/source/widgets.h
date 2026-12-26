@@ -104,6 +104,11 @@ void widget_button_set_caption(widget *w, font_id font, const char *caption);
 
 void widget_app_entry (widget *w, s16 x, s16 y, s16 z,
 						const app_entry *entry);
+// A grid tile's size: the theme's 144x64 picture is stretched to it. The icon
+// is 128x48, with the app's name under it.
+#define GRID_TILE_W (widescreen ? 160 : 148)
+#define GRID_TILE_H 92
+
 void widget_grid_app_entry (widget *w, s16 x, s16 y, s16 z,
 						const app_entry *entry);
 

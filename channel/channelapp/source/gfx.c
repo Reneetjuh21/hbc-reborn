@@ -262,6 +262,12 @@ void gfx_gen_tex (gfx_entity *entity, u16 w, u16 h, u8 *pixels, gfx_tex_type typ
 
 // queue entry generators
 
+void gfx_resized (gfx_entity *entity, const gfx_entity *src, u16 w, u16 h) {
+	*entity = *src;
+	entity->w = w;
+	entity->h = h;
+}
+
 void gfx_qe_origin_push (gfx_queue_entry *entry, gfx_coordinates *coords) {
 	entry->type = GFXQ_ORIGIN;
 	entry->origin.coords = coords;

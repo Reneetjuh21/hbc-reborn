@@ -671,14 +671,15 @@ int dialogs_options_json(char *buf, int size) {
 
 	return snprintf(buf, size, ",\"options\":{\"open\":%s,\"focus\":\"%s\",\"choice\":\"%s\","
 					"\"edge_choice\":\"%s\",\"badge_choice\":\"%s\",\"progress\":\"%s\","
-					"\"edges\":\"%s\",\"badges\":\"%s\"}",
+					"\"edges\":\"%s\",\"badges\":\"%s\",\"layout\":\"%s\"}",
 					open ? "true" : "false", dlg_focus_name(open ? options_focus : -1),
 					open ? (options_arc ? "circle" : "percent") : "none",
 					open ? (options_paging ? "page" : "wrap") : "none",
 					open ? (options_badges ? "on" : "off") : "none",
 					settings.progress_arc ? "circle" : "percent",
 					settings.edge_paging ? "page" : "wrap",
-					settings.new_badges ? "on" : "off");
+					settings.new_badges ? "on" : "off",
+					settings.browse_mode ? "grid" : "list");
 }
 
 static void dlg_progress_captions(view *v, int arc) {
