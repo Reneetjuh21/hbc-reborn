@@ -233,7 +233,9 @@ class AppRunTest(unittest.TestCase):
         self.assertEqual(got, px(self.boot("Foo")).decode())
         self.assertTrue(self.api.t_record(got.encode()))
         self.assertEqual(self.state("Foo"), UNCHANGED)
-        self.assertIsNotNone(self.match("foo/BOOT.DOL", data))
+        # FAT finds the folder in any case; so do Windows and macOS, Linux not.
+        any_case = (self.boot("Foo").parent.parent / "foo").exists()
+        self.assertIsNotNone(self.match(("foo" if any_case else "Foo") + "/BOOT.DOL", data))
         same_size = bytes(b ^ 1 for b in data[:1]) + data[1:]
         for caption, payload in (("Foo/boot.dol", same_size),  # same size, other bytes
                                  ("Foo/boot.dol", data + b"x"),
