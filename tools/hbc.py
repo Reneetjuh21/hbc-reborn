@@ -285,11 +285,12 @@ def foreign_app_check(wii):
 
 def exit_app(wii, seconds=90):
     """Ask a running agent app to exit, then wait for HBC. Returns whether an
-    app was running."""
+    app was running; None when nothing told its version, as the original
+    Homebrew Channel does not."""
     try:
         running = is_agent(version(wii))
     except (OSError, HBCError):
-        return False
+        return None
     if not running:
         return False
     foreign_app_check(wii)
@@ -1607,10 +1608,11 @@ def upload_file(path):
 UPLOAD_YES = 1  # HBCA flag: install a ZIP without asking
 
 
-def send(wii, path, args, name=None, yes=False):
+def send(wii, path, args, name=None, yes=False, plain=False):
     """Wiiload path to HBC. `name` (default upload_name(path)) is what HBC's
     play log calls it, unless the app's own agent names it. `yes` installs a
-    ZIP without the question on the Wii (HBC 1.9.5 on)."""
+    ZIP without the question on the Wii (HBC 1.9.5 on). `plain` sends the file
+    alone, for the original Homebrew Channel."""
     data = read_file(path)
     # The PC has CPU to spare, and the Wii's inflate cost does not depend on the level.
     packed = zlib.compress(data, 9)
@@ -1630,10 +1632,10 @@ def send(wii, path, args, name=None, yes=False):
     if label and len(label) + 1 + len(shown) <= 63:
         label += b"\0" + shown
     flags = UPLOAD_YES if yes else 0
-    if label or flags:
+    if flags or (label and not plain):
         try:
             request(wii, struct.pack(">4sHH", b"HBCA", len(label), flags), label)
-        except HBCError:
+        except (OSError, HBCError):
             pass  # an HBC before 1.9.1 (or an agent app): no name, nothing else changes
     with connect(wii) as conn:
         conn.sendall(header + packed + argv)
@@ -1950,7 +1952,7 @@ report and exits with status 3.
     hbc.py run build/myapp.dol level2
     hbc.py run build/myapp.dol -- --verbose""",
     "send": """\
-hbc.py send [--name NAME] [--yes] [--no-wait] FILE [ARGS...]
+hbc.py send [--name NAME] [--yes] [--no-wait] [--plain] FILE [ARGS...]
 
 Sends FILE to the Wii and starts it, without waiting for output: Wiiload,
 like the devkitPro wiiload tool. A .zip is installed to the SD card after
@@ -1966,7 +1968,12 @@ as soon as HBC shows one, or stops answering (the app took over), and never
 takes longer than 8 s. Use it when the app replaces HBC and the next step is
 `hbc.py wait` (a bench test). Without it, an app that ends within 10 s of
 starting leaves send waiting the full 60 s for a verdict HBC lost on its
-restart. An error HBC reports within that time is still reported.""",
+restart. An error HBC reports within that time is still reported.
+
+--plain is for the original Homebrew Channel: it sends the file and nothing
+else, as that channel knows Wiiload only. Leave it on its list of apps: with
+its HOME menu open (where it shows its IP address) it takes no upload.
+--name, --yes and --no-wait do nothing with --plain.""",
     "log": """\
 hbc.py log
 
@@ -2214,7 +2221,8 @@ COMMAND_FLAGS = {"-r": ("recursive", ("get", "put", "rm")),
                  "--replace": ("replace", ("mv", "rename")),
                  "--force": ("force", ("rm",)),
                  "--yes": ("yes", ("send", "run")),
-                 "--no-wait": ("no_wait", ("send",))}
+                 "--no-wait": ("no_wait", ("send",)),
+                 "--plain": ("plain", ("send",))}
 VALUE_FLAGS = {"--elf": ("elf", ("crash",)),
                "--name": ("name", ("send", "run"))}
 
@@ -2328,10 +2336,20 @@ def main(argv=None):
             print(wait(wii, float(args[0]) if args else 90))
         elif cmd == "send":
             need(1, "FILE [ARG ...]")
-            if exit_app(wii):
+            if flags.get("plain"):
+                send(wii, args[0], args[1:], plain=True)
+                return
+            exited = exit_app(wii)
+            if exited:
                 print("hbc.py: the running app exited to HBC", file=sys.stderr)
-            before = upload_seq(wii)
-            send(wii, args[0], args[1:], flags.get("name"), flags.get("yes", False))
+            # The original Homebrew Channel knows Wiiload only: no more questions.
+            plain = exited is None
+            if plain:
+                print("hbc.py: no version from the Wii, sending the file alone. The original "
+                      "Homebrew Channel takes it only with its HOME menu closed",
+                      file=sys.stderr)
+            before = None if plain else upload_seq(wii)
+            send(wii, args[0], args[1:], flags.get("name"), flags.get("yes", False), plain)
             if before is not None:
                 quick = flags.get("no_wait", False)
                 result = check_outcome(upload_outcome(wii, before, NO_WAIT_SECONDS if quick else 60, quick))

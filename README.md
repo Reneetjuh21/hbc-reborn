@@ -44,7 +44,7 @@ Wiiload itself.
 export HBC_WII=192.168.1.50        # your Wii's IP (PowerShell: $env:HBC_WII = "...")
 
 # 1. Run this HBC build on the Wii without installing anything
-python3 tools/hbc.py send channel/channelapp/channelapp-channel.dol
+python3 tools/hbc.py send --plain channel/channelapp/channelapp-channel.dol   # --plain: from the original HBC
 python3 tools/hbc.py wait          # prints the version once it is up
 
 # 2. Develop against it

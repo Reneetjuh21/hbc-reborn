@@ -1534,6 +1534,49 @@ class FindGuardTest(unittest.TestCase):
 
 
 
+class OriginalChannelTest(unittest.TestCase):
+    """`send` to the original Homebrew Channel: Wiiload only, and any other
+    request is dropped with a reset."""
+
+    def test_plain_asks_nothing(self):
+        self.assertEqual(self.send("--plain"), [b"HAXX"])
+
+    def test_send_asks_once_then_uploads(self):
+        self.assertEqual(self.send(), [b"HBCV", b"HAXX"])
+
+    def send(self, *flags):
+        server = socket.create_server((WII, 0))
+        self.addCleanup(server.close)
+        magics, upload = [], bytearray()
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    header = hbc.recv_exact(conn, 16)
+                    magics.append(header[:4])
+                    if header[:4] == b"HAXX":
+                        while chunk := conn.recv(4096):
+                            upload.extend(chunk)
+                        return
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                    struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = pathlib.Path(tmp) / "boot.dol"
+            app.write_bytes(b"app" * 1000)
+            with mock.patch.object(hbc, "PORT", server.getsockname()[1]):
+                hbc.main(["--wii", WII, "send", *flags, str(app), "x"])
+        thread.join(10)
+        self.assertEqual(zlib.decompressobj().decompress(bytes(upload)), b"app" * 1000)
+        return magics
+
+
 class NetHangTest(unittest.TestCase):
     def test_net_hang_sends_hbcr(self):
         # One 16-byte header: HBCR, then 'r' or 'w' (devnet.c).

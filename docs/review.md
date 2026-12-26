@@ -96,6 +96,17 @@ ideas for a networking cIOS: [research/ios-tcp.md](research/ios-tcp.md);
 reproduce with `tests/wii/wii_port_outage.py`. Next step: an elevated
 `pktmon` capture during an outage.
 
+### The network never comes up after an app start (seen once)
+
+On a real Wii (2026-12-26, `1.16.1+13.g5e00761` sent from the original Homebrew
+Channel) the build came back from its first ELF start with the network icon
+blinking for minutes and no answer to ping; turning the Wii off cured it. The
+builds before it had been restarted several times in a few minutes. Four later
+starts (one DOL, three ELF) had the network up in 6.2-8.6 s. The return path
+went through the original channel, so it may have left the state behind. Trigger:
+it happens again. Read the number in DEV > Log's `Network: no connection (N)`
+before the Wii is turned off, and try HOME > HBC > Restart network.
+
 ### More keyboard keys
 
 The keyboard works but needs a lot more bindings to feel right (Monty,
