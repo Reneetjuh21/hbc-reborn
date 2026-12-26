@@ -20,6 +20,7 @@
 #include "panic.h"
 
 #include "appentry.h"
+#include "zipapp.h"
 #include "bootlog.h"
 #include "apprun.h"
 
@@ -722,6 +723,14 @@ static void *ae_func (void *arg) {
 				if (chdir(cwd))
 					gprintf("chdir failed: %d\n", errno);
 
+				// Never while a ZIP installs: only the menu's loop asks for scans.
+				strcat(cwd, app_path + 1);
+				int recovered = zipapp_recover(cwd);
+				if (recovered)
+					hlog("ZIP install that was cut off: %s (%d)\n",
+						 recovered > 0 ? "finished" : "not finished", recovered);
+				cwd[strlen(cwd) - strlen(app_path + 1)] = 0;
+
 				s64 scan_start = gettime();
 				app_entry_load_all();
 				app_entry_scan_ms =
@@ -1020,6 +1029,20 @@ app_entry *app_entry_find(char *dirname) {
 			return entries[i];
 
 	return NULL;
+}
+
+bool app_entry_hold(void) {
+	if (!ta_ae.running)
+		return false;
+	LWP_MutexLock(ta_ae.cmutex);
+	if (device_active >= 0)
+		return true;
+	LWP_MutexUnlock(ta_ae.cmutex);
+	return false;
+}
+
+void app_entry_release(void) {
+	LWP_MutexUnlock(ta_ae.cmutex);
 }
 
 bool app_entry_is_loading(void) {

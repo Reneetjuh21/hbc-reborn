@@ -353,57 +353,6 @@ void meta_free(meta_info *info) {
 	free(info);
 }
 
-update_info *update_parse(char *buf) {
-	mxml_node_t *root, *node;
-	const char *s;
-	update_info *res;
-
-	root = mxmlLoadString(NULL, buf, MXML_OPAQUE_CALLBACK);
-
-	if (!root) {
-		gprintf("error parsing update.xml!\n");
-		return NULL;
-	}
-
-	node = mxmlFindElement(root, root, "app", NULL, NULL, MXML_DESCEND_FIRST);
-
-	if (!node) {
-		gprintf("no app node for update.xml!'\n");
-		mxmlDelete(root);
-		return NULL;
-	}
-
-	res = (update_info *) pmalloc(sizeof(update_info));
-	memset(res, 0, sizeof(update_info));
-
-	res->version = _xmldup(_get_elem_cdata(node, "version"));
-
-	s = _get_elem_cdata(node, "date");
-	if (s) {
-		if (sscanf(s, "%llu", &res->date) != 1)
-			res->date = 0;
-	}
-
-	res->notes = _xmldup(_get_elem_cdata(node, "notes"));
-	res->uri = _xmldup(_get_elem_cdata(node, "uri"));
-	res->hash = _xmldup(_get_elem_cdata(node, "hash"));
-
-	mxmlDelete(root);
-
-	return res;
-}
-
-void update_free(update_info *info) {
-	if (!info)
-		return;
-
-	free(info->version);
-	free(info->notes);
-	free(info->uri);
-
-	free(info);
-}
-
 bool settings_load(void) {
 	s32 res;
 	u8 *buf;
@@ -414,12 +363,14 @@ bool settings_load(void) {
 
 	settings.device = -1;
 	settings.sort_order = 0;
-	settings.browse_mode = 0;
+	settings.browse_mode = 1;   // the grid
 	settings.progress_arc = 0;
 	settings.edge_paging = 0;
 	settings.new_badges = 0;
+	settings.look_updates = 1;
 	settings.sideways_remotes = 0;
 	settings.net_hang_reload = 0;
+	settings.shop_note = 0;
 	memset(settings.app_sel, 0, sizeof(settings.app_sel));
 	memset(settings.avatar_mii, 0, sizeof(settings.avatar_mii));
 
@@ -474,12 +425,14 @@ bool settings_load(void) {
 
 	settings.device = _get_elem_int(node, "device", -1);
 	settings.sort_order = _get_elem_int(node, "sort_order", 0);
-	settings.browse_mode = _get_elem_int(node, "browse_mode", 0);
+	settings.browse_mode = _get_elem_int(node, "browse_mode", 1);
 	settings.progress_arc = _get_elem_int(node, "progress_arc", 0) == 1;
 	settings.edge_paging = _get_elem_int(node, "edge_paging", 0) == 1;
 	settings.new_badges = _get_elem_int(node, "new_badges", 0) == 1;
+	settings.look_updates = _get_elem_int(node, "look_updates", 1) != 0;
 	settings.sideways_remotes = _get_elem_int(node, "sideways_remotes", 0) == 1;
 	settings.net_hang_reload = _get_elem_int(node, "net_hang_reload", 0) == 1;
+	settings.shop_note = _get_elem_int(node, "shop_note", 0) == 1;
 	s =_get_elem_cdata(node, "app_sel");
 	if (s) {
 		strncpy(settings.app_sel, s, sizeof(settings.app_sel));
@@ -542,11 +495,18 @@ bool settings_save(void) {
 	mxmlNewInteger(node, settings.edge_paging);
 	node = mxmlNewElement(data, "new_badges");
 	mxmlNewInteger(node, settings.new_badges);
+	node = mxmlNewElement(data, "look_updates");
+	mxmlNewInteger(node, settings.look_updates);
 	node = mxmlNewElement(data, "sideways_remotes");
 	mxmlNewInteger(node, settings.sideways_remotes);
 	if (settings.net_hang_reload) {
 		node = mxmlNewElement(data, "net_hang_reload");
 		mxmlNewInteger(node, settings.net_hang_reload);
+	}
+
+	if (settings.shop_note) {
+		node = mxmlNewElement(data, "shop_note");
+		mxmlNewInteger(node, settings.shop_note);
 	}
 
 	if (strlen(settings.app_sel) > 0) {

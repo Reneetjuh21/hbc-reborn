@@ -27,6 +27,8 @@
 #include "font.h"
 #include "widgets.h"
 #include "avatar.h"
+#include "netlog.h"
+#include "shop.h"
 #include "miipick.h"
 #include "miiplay.h"
 #include "view.h"
@@ -42,10 +44,6 @@
 #include "usbstart.h"
 #include "usbguard.h"
 #include "zmem.h"
-#ifdef ENABLE_UPDATES
-#include "http.h"
-#include "update.h"
-#endif
 #include "i18n.h"
 #include "dvd.h"
 #include "panic.h"
@@ -350,6 +348,8 @@ static void wiiload_name(char *out, size_t size, const loader_result *ld) {
 		strlcpy(out, "Wiiload", size);
 }
 
+#define APP_CHANGES_PER_FRAME 8
+
 static void load_text(void)
 {
 	text_delete = _("Do you really want to delete this application?");
@@ -382,14 +382,10 @@ void main_real(void) {
 	s8 clicked;
 	s16 mm;
 
-#ifdef ENABLE_UPDATES
-	s16 update_check = -1;
-	bool update_in_progress = false;
-	bool update_available = false;
-#endif
 
 	app_entry *app_sel;
 	bool loading = false;
+	u64 empty_since = gettime();
 
 	loader_result ld_res;
 	entry_point ep;
@@ -415,16 +411,12 @@ void main_real(void) {
 	if (BOOTLOG("settings_load", settings_load())) {
 		app_entry_set_prefered(settings.device);
 		app_entry_set_sort(settings.sort_order);
-
-		if (settings.browse_mode == 1)
-			browser_switch_mode();
 	}
+	if (settings.browse_mode == 1)
+		browser_switch_mode();
 	// After the settings: they name the avatar's Mii.
 	BOOTLOG_VOID("avatar_init", avatar_init(settings.avatar_mii));
 
-#ifdef ENABLE_UPDATES
-	update_check = 60;
-#endif
 
 	app_sel = NULL;
 	mark("settings");
@@ -440,9 +432,6 @@ void main_real(void) {
 		 IOS_GetRevision());
 	view_bubbles = true;
 
-#ifdef ENABLE_UPDATES
-	http_init ();
-#endif
 
 	fhw = font_get_y_spacing(FONT_MEMO);
 
@@ -549,11 +538,13 @@ void main_real(void) {
 			char changed[64], sel[64] = "";
 			app_entry *added = NULL;
 			bool reload = false;
+			int taken = 0;
 
 			// While a scan runs the changes stay queued: app_entry_add would
 			// block the UI until it ends and could add an app the scan adds too.
-			// They are taken on a frame after it.
-			while (!app_entry_is_loading() &&
+			// They are taken on a frame after it. A few per frame: each is read
+			// from the card here, and a hundred at once would freeze the menu.
+			while (taken++ < APP_CHANGES_PER_FRAME && !app_entry_is_loading() &&
 					devnet_take_app_change(changed, sizeof(changed))) {
 				if (!reload) {
 					app_sel = browser_sel();
@@ -562,6 +553,15 @@ void main_real(void) {
 				}
 				added = app_entry_add(changed);
 				reload = true;
+			}
+			shop_look();
+			browser_set_shop_updates(shop_updates());
+			// The network's failed starts, to the card (netlog.h).
+			if (netlog_pending() && !app_entry_is_loading()) {
+				char root[16];
+
+				if (app_entry_get_path(root))
+					netlog_write(strcat(root, ":"));
 			}
 			if (reload) {
 				app_sel = sel[0] ? app_entry_find(sel) : NULL;
@@ -578,9 +578,16 @@ void main_real(void) {
 		if (loading)
 			view_throbber_tickle();
 
+		// Without a card there are no apps, but there is the shop.
+		if (loading || !browser_is_empty())
+			empty_since = gettime();
+		else if (v_current == v_browser && diff_sec(empty_since, gettime()) >= 3)
+			browser_gen_view(BA_ADD, NULL);
+
 		if ((frame % 30) == 0)
 			app_entry_scan();
 
+		browser_frame();
 		view_plot (v_current, DIALOG_MASK_COLOR, &bd, &bh, &bu);
 		// hbc.py keeps getting answers while an app's details or About
 		// show (the app list signals below, once it knows nothing loads).
@@ -656,29 +663,6 @@ void main_real(void) {
 			if (bd & PADS_NET_INIT)
 				loader_tcp_init ();
 
-#ifdef ENABLE_UPDATES
-			if (loader_tcp_initialized () && (update_check > 0))
-				update_check--;
-
-			if (update_check == 0) {
-				update_check = -1;
-				update_in_progress = update_signal ();
-			}
-
-			if (update_in_progress) {
-				if (!loading && !update_busy(&update_available))
-					update_in_progress = false;
-			}
-
-			if (update_available) {
-				update_available = false;
-
-				reloced = update_execute (v_current, &ep);
-				should_exit = reloced;
-
-				continue;
-			}
-#endif
 			// The Mii playground, asked for by the PC (HBCB p); from the
 			// HOME menu above.
 			if (miiplay_asked()) {
@@ -711,6 +695,7 @@ void main_real(void) {
 					app_entry_set_prefered(options.device);
 					settings.progress_arc = options.progress_arc;
 					settings.edge_paging = options.edge_paging;
+					settings.look_updates = options.look_updates;
 				}
 
 				continue;
@@ -741,6 +726,18 @@ void main_real(void) {
 
 				if (clicked == 3) {
 					loader_tcp_init ();
+					continue;
+				}
+
+				if (browser_shop_selected()) {
+					char dir[64];
+
+					browser_reset_repeat();
+					bubble_popall();
+					if (shop_show(dir, sizeof(dir))) {
+						app_sel = app_entry_find(dir);
+						browser_gen_view(BA_RELOAD, app_sel);
+					}
 					continue;
 				}
 
@@ -866,7 +863,7 @@ void main_real(void) {
 					continue;
 
 				browser_gen_view(BA_REMOVE, NULL);
-				if (!manage_run(v_current, app_sel->dirname, NULL, 0, 0)) {
+				if (manage_run(v_current, app_sel->dirname, NULL, 0, 0)) {
 					sprintf(charbuf, text_error_delete, app_sel->dirname);
 					show_message(v_current, DLGMT_ERROR, DLGB_OK, charbuf, 0);
 				} else {
@@ -977,11 +974,9 @@ void main_real(void) {
 	// to do any pending work if the tcp thread does block.
 	// A worker stuck in a cleanup cannot stop: park it, so it never runs
 	// again over the app, the stub or libogc's unfinished state.
+	shop_deinit ();
 	if (!loader_deinit ())
 		loader_tcp_park ();
-#ifdef ENABLE_UPDATES
-        http_deinit ();
-#endif
 	app_entry_deinit ();
 
 	gfx_deinit ();

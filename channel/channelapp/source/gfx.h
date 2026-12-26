@@ -107,6 +107,8 @@ void gfx_set_efb_buffer(u32 *buffer);
 void gfx_gen_gradient (gfx_entity *entity, u16 w, u16 h,
 					   u32 c1, u32 c2, u32 c3, u32 c4);
 void gfx_gen_tex (gfx_entity *entity, u16 w, u16 h, u8 *pixels, gfx_tex_type type);
+// The same picture drawn at another size; it needs src's pixels to stay.
+void gfx_resized (gfx_entity *entity, const gfx_entity *src, u16 w, u16 h);
 
 void gfx_qe_origin_push (gfx_queue_entry *entry, gfx_coordinates *coords);
 void gfx_qe_origin_pop (gfx_queue_entry *entry);

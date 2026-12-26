@@ -34,6 +34,10 @@
 #include "controls.h"
 #include "tcp.h"
 #include "zmem.h"
+#include "home.h"
+#include "changeq.h"
+#include "netlog.h"
+#include "shop.h"
 #include "usbmsd.h"
 #include "view.h"
 #include "xml.h"
@@ -70,9 +74,7 @@ static hbc_lastlog_block lastlog;
 static bool have_lastlog;
 
 // App folders changed by file requests, for the menu to reload.
-#define CHANGES 8
-static char changes[CHANGES][64];
-static u32 change_count;
+static changeq changes;
 static u64 change_last;
 #define CHANGE_QUIET_MS 1000
 // A file request is running: its change is not noted until it ends, so a
@@ -94,10 +96,18 @@ static struct {
 static u32 boot_count;
 static u64 boot_start;
 
+// HBCW: the longest it holds its answer back (hbc.py UPLOAD_WAIT_MS asks for less
+// or the same); other PCs wait meanwhile.
+#define UPLOAD_WAIT_MAX_MS 5000
+
 #define MS(t) ((u32) ticks_to_millisecs (t))
 
 static u16 get_u16(const u8 *p) {
 	return (p[0] << 8) | p[1];
+}
+
+static u32 get_u32(const u8 *p) {
+	return ((u32) get_u16(p) << 16) | get_u16(p + 2);
 }
 
 static const char *exception_name(u32 exid) {
@@ -200,7 +210,7 @@ static s32 status_json(char *buf, size_t size) {
 	int i, n;
 
 	n = snprintf(buf, size,
-			"{\"version\":\"%s\",\"proto\":%d,\"ios\":%d,\"ios_revision\":%d,"
+			"{\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\",\"wait\",\"offset\"],\"ios\":%d,\"ios_revision\":%d,"
 			"\"ahbprot\":%s,\"arena1_free\":%u,\"arena2_free\":%u,"
 			"\"heap_free\":%u,\"tcp_stack_used\":%u,"
 			"\"tcp_stack_size\":%u,\"init_ms\":%u,\"scan_ms\":%u,"
@@ -279,8 +289,19 @@ static s32 status_json(char *buf, size_t size) {
 	n = grow(n, size, agent_overlay_cost_json(buf + n, size - n));
 	n = grow(n, size, agent_overlay_state(buf + n, size - n));
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"transfer_style\":\"%s\"", view_transfer_style()));
+	n = grow(n, size, snprintf(buf + n, size - n, ",\"net_fails\":%u", (unsigned) netlog_fails()));
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"net_hang\":\"%s\"",
 			settings.net_hang_reload ? "reload" : "wait"));
+	{
+		// Not the Wii number: it is the owner's address.
+		const wc24_status *wc = home_wc24();
+		char text[96];
+
+		n = grow(n, size, snprintf(buf + n, size - n, ",\"wc24\":{\"text\":\"%s\",\"result\":%d,"
+				"\"backup\":%s,\"stage\":%u,\"domain\":\"%s\",\"enabled\":%d,\"standby\":%d}",
+				wc24_describe(wc, text, sizeof(text)), wc->result, wc->from_backup ? "true" : "false",
+				(unsigned) wc->config.stage, wc->config.domain, wc->enabled, wc->standby));
+	}
 	// The Wii's clock, the one file times (op L, S) come from.
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"time\":%lld", (long long) time(NULL)));
 	// Since HBC started, as an agent's HBCS says: hbc.py send tells a new
@@ -302,6 +323,7 @@ static s32 status_json(char *buf, size_t size) {
 		n = grow(n, size, snprintf(buf + n, size - n, "}"));
 	}
 	n = grow(n, size, miipick_status_json(buf + n, size - n));
+	n = grow(n, size, shop_status_json(buf + n, size - n));
 	n = grow(n, size, miiplay_status_json(buf + n, size - n));
 	n = grow(n, size, dialogs_options_json(buf + n, size - n));
 	_CPU_ISR_Disable(level);
@@ -324,9 +346,10 @@ static void note_app_change(const char *path) {
 	bool mounted[DEVICE_COUNT];
 	int active = app_entry_get_status(mounted);
 	const char *p, *name;
-	char dirname[64];
+	changeq_node *n;
 	size_t len;
-	u32 level, i;
+	u32 level;
+	bool kept;
 
 	if (active < 0 || active >= DEVICE_COUNT)
 		return;
@@ -344,7 +367,7 @@ static void note_app_change(const char *path) {
 	name = path + len + 7;
 	p = strchr(name, '/');
 	len = p ? (size_t) (p - name) : strlen(name);
-	if (!len || len >= sizeof(dirname))
+	if (!len || len >= sizeof(n->name))
 		return;
 	// A file deeper in the folder, or one the list does not show, changes
 	// nothing there (an app's own data, a save).
@@ -353,16 +376,19 @@ static void note_app_change(const char *path) {
 			 strcasecmp(p + 1, app_fn_meta) && strcasecmp(p + 1, app_fn_icon) &&
 			 strcasecmp(p + 1, app_fn_theme))))
 		return;
-	memcpy(dirname, name, len);
-	dirname[len] = 0;
+	n = malloc(sizeof(*n));
+	if (!n) {
+		hlog("Apps: no memory to note a changed app\n");
+		return;
+	}
+	memcpy(n->name, name, len);
+	n->name[len] = 0;
 
 	_CPU_ISR_Disable(level);
-	for (i = 0; i < change_count; ++i)
-		if (!strcasecmp(changes[i], dirname))
-			break;
-	if (i == change_count && change_count < CHANGES)
-		strcpy(changes[change_count++], dirname);
+	kept = changeq_add(&changes, n);
 	_CPU_ISR_Restore(level);
+	if (!kept)
+		free(n);
 }
 
 void devnet_note_app_list(bool reload) {
@@ -395,19 +421,19 @@ void devnet_note_app_list(bool reload) {
 }
 
 bool devnet_take_app_change(char *dirname, size_t size) {
-	bool found = false;
+	changeq_node *n = NULL;
 	u32 level;
 
 	_CPU_ISR_Disable(level);
-	if (change_count && !file_request_open &&
-			ticks_to_millisecs(diff_ticks(change_last, gettime())) >= CHANGE_QUIET_MS) {
-		strncpy(dirname, changes[0], size - 1);
-		dirname[size - 1] = 0;
-		memmove(changes[0], changes[1], --change_count * sizeof(changes[0]));
-		found = true;
-	}
+	if (changes.first && !file_request_open &&
+			ticks_to_millisecs(diff_ticks(change_last, gettime())) >= CHANGE_QUIET_MS)
+		n = changeq_take(&changes);
 	_CPU_ISR_Restore(level);
-	return found;
+	if (!n)
+		return false;
+	snprintf(dirname, size, "%s", n->name);
+	free(n);
+	return true;
 }
 
 static void write_block(hbc_netlog_block *block, u32 ip, u16 port) {
@@ -436,16 +462,36 @@ static void set_log_target(u32 ip, u16 port) {
 	write_block((hbc_netlog_block *) HBC_NETLOG_KEEP_ADDR, ip, port);
 }
 
-bool devnet_handle(s32 s, const u8 *hdr, u32 client_ip) {
+bool devnet_handle(s32 s, const u8 *hdr, u32 client_ip, bool *keep) {
 	// Static: the loader thread, the only caller, has an 8 KB stack.
 	static char json[24576];
 
 	// `hbc.py key` and `screen`: HOME-overlay presses and the TV picture,
 	// answered by the agent that draws HBC's HOME menu (home.c).
+	*keep = false;
 	if (hbc_agent_handle(s, hdr))
 		return true;
 
 	if (!memcmp(hdr, "HBCS", 4)) {
+		s32 n = status_json(json, sizeof(json));
+		devfile_reply(s, 0, json, n);
+		return true;
+	}
+
+	// HBCW: header bytes 4-7 an upload count, 8-9 ms. HBCS's answer, held
+	// back until an upload after that count has its result: one connection in
+	// place of a poll every half second (docs/research/ios-tcp.md).
+	if (!memcmp(hdr, "HBCW", 4)) {
+		u32 seq = get_u32(hdr + 4), ms = get_u16(hdr + 8);
+		u64 start = gettime();
+
+		if (ms > UPLOAD_WAIT_MAX_MS)
+			ms = UPLOAD_WAIT_MAX_MS;
+		// HBC leaving (an app starts) or a network restart ends it at once,
+		// and a count from before HBC restarted is not waited for.
+		while (upload.seq == seq && loader_tcp_may_wait() &&
+				ticks_to_millisecs(diff_ticks(start, gettime())) < ms)
+			usleep(20 * 1000);
 		s32 n = status_json(json, sizeof(json));
 		devfile_reply(s, 0, json, n);
 		return true;
@@ -528,7 +574,7 @@ bool devnet_handle(s32 s, const u8 *hdr, u32 client_ip) {
 		u32 level;
 
 		file_request_open = true;
-		devfile_handle(s, hdr, DEVNET_THREAD_PRIO, LD_THREAD_PRIO, note_app_change);
+		*keep = devfile_handle(s, hdr, DEVNET_THREAD_PRIO, LD_THREAD_PRIO, note_app_change);
 		_CPU_ISR_Disable(level);
 		change_last = gettime();   // the quiet second starts as it ends
 		file_request_open = false;

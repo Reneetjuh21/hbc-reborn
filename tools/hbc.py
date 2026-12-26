@@ -6,8 +6,10 @@ details of one command. docs/devnet.md describes the protocol underneath.
 """
 
 import argparse
+import contextlib
 import datetime
 import errno
+import io
 import json
 import os
 import select
@@ -17,6 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import zlib
@@ -41,13 +44,17 @@ CHECKSUM_BYTES_PER_S = 1 << 20
 PUT_ATTEMPTS = 3
 
 # newlib errno values the client acts on
-ENOENT, EACCES, EEXIST, EXDEV, EISDIR, ENOSYS, ELOOP = 2, 13, 17, 18, 21, 88, 92
+ENOENT, EIO, EACCES, EEXIST, EXDEV, EISDIR, EINVAL, ENOSYS, ELOOP = 2, 5, 13, 17, 18, 21, 22, 88, 92
 
 
 class HBCError(Exception):
     def __init__(self, message, code=None):
         super().__init__(message)
         self.code = code  # the Wii's errno, when the Wii reported one
+
+
+class ClosedEarly(HBCError):
+    """The Wii closed the connection before its answer was complete."""
 
 
 # The Wii reports newlib errno values, which differ from the host's.
@@ -178,7 +185,11 @@ def wii_address(arg, auto_find=False):
 
 
 def connect(wii, timeout=TIMEOUT):
+    drop_kept(wii)   # HBC serves one connection at a time: this one would wait
     conn = socket.create_connection((wii, PORT), timeout=timeout)
+    # A header and the small frame after it must not wait for the Wii's
+    # delayed acknowledgement between them.
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.settimeout(timeout)
     return conn
 
@@ -188,7 +199,7 @@ def recv_exact(conn, n):
     while len(data) < n:
         chunk = conn.recv(min(n - len(data), 65536))
         if not chunk:
-            raise HBCError("connection closed early")
+            raise ClosedEarly("connection closed early")
         data += chunk
     return bytes(data)
 
@@ -274,11 +285,12 @@ def foreign_app_check(wii):
 
 def exit_app(wii, seconds=90):
     """Ask a running agent app to exit, then wait for HBC. Returns whether an
-    app was running."""
+    app was running; None when nothing told its version, as the original
+    Homebrew Channel does not."""
     try:
         running = is_agent(version(wii))
     except (OSError, HBCError):
-        return False
+        return None
     if not running:
         return False
     foreign_app_check(wii)
@@ -507,22 +519,31 @@ def wait(wii, seconds):
     raise HBCError(f"HBC did not answer within {seconds} s: {last}")
 
 
-def file_header(op, remote, size=0, flags=0):
+def file_header(op, remote, size=0, flags=0, offset=0):
     path = remote.encode("utf-8")
-    return (b"HBCF" + op.encode() + bytes((flags,)) + struct.pack(">HI", len(path), size)
-            ).ljust(16, b"\0") + path
+    return (b"HBCF" + op.encode() + bytes((flags,)) + struct.pack(">HII", len(path), size, offset)
+            + path)
 
 
 def file_request(wii, op, remote, size=0, payload=b"", timeout=TIMEOUT):
     """A protocol 1 file request: raw payload in, raw reply body out."""
-    with connect(wii, timeout) as conn:
-        conn.sendall(file_header(op, remote, size) + payload)
+    def run(conn, keep):
+        conn.sendall(file_header(op, remote, size, keep) + payload)
         return recv_reply(conn, f"{remote}: Wii returned")
+    return file_exchange(wii, op, run, timeout)
 
 
 FRAME = 64 * 1024
 FLAG_COMPRESS = 0x01
 FLAG_REPLACE = 0x02   # op R: replace a file at the destination
+FLAG_RESUME = 0x40    # op p: if the connection is lost, leave path.part to continue
+FLAG_KEEP = 0x80      # any op: another file request follows on this connection (protocol 10)
+KEEP_REQUESTS = 32    # the most on one connection (devkeep.h DEVKEEP_REQUESTS)
+KEEP_IDLE_S = 0.5     # reuse it within this; the Wii closes it after 1 s (DEVKEEP_IDLE_MS)
+# File ops whose repeat changes nothing, for a kept connection the Wii closed
+# just before a request. After D, E, R or A the caller hears of it instead:
+# the first one may have been done.
+REPEATABLE = "LSCgGMpP"
 PUT_MAX = 512 << 20    # the largest upload the Wii takes (devfile.c DEVFILE_PUT_MAX)
 MOVE_SINCE = (1, 10, 14)   # the first HBC with op R
 ATTR_SINCE = (1, 10, 15)   # the first with op A, and every attribute in a listing
@@ -531,40 +552,184 @@ MII_FACES_SINCE = (1, 10, 20)   # the first with HBCM (Save Mii faces)
 ATTR_BITS = {"r": 0x01, "h": 0x02, "s": 0x04, "a": 0x20}
 ATTR_NAMES = {"r": "read-only", "h": "hidden", "s": "system", "a": "archive"}
 _proto = {}
+_features = {}   # address -> HBCS "features" (protocol 10), filled by proto()
+_kept = {}       # address -> (connection, requests it carried, when the last ended)
 
 
 def proto(wii):
     if wii not in _proto:
         try:
-            _proto[wii] = status(wii).get("proto", 1)
+            st = status(wii)
+            _proto[wii] = st.get("proto", 1)
+            _features[wii] = st.get("features") or []
         except (OSError, HBCError, ValueError):
             _proto[wii] = 1
+            _features[wii] = []
     return _proto[wii]
 
 
-def frames(data, level=6):
+def drop_kept(wii):
+    """Close the connection kept open to the Wii, if any."""
+    kept = _kept.pop(wii, None)
+    if kept:
+        kept[0].close()
+
+
+def take_kept(wii):
+    """(connection, requests it carried) of one that can take another file
+    request, or None."""
+    kept = _kept.pop(wii, None)
+    if not kept:
+        return None
+    conn, served, since = kept
+    # Readable between two requests: the Wii closed it.
+    if time.monotonic() - since > KEEP_IDLE_S or select.select([conn], [], [], 0)[0]:
+        conn.close()
+        return None
+    return conn, served
+
+
+def file_exchange(wii, op, run, timeout=TIMEOUT, repeat=True):
+    """One file request: run(conn, keep) sends it, with the flag `keep` in
+    its header, and returns the answer. The connection is used again for the
+    next one when the Wii can (proto() has asked it: a lone request does not
+    cost a second one to find out). An error of any kind closes it."""
+    while True:
+        kept = take_kept(wii)
+        conn, served = kept or (connect(wii, timeout), 0)
+        served += 1
+        keep = FLAG_KEEP if served < KEEP_REQUESTS and "keep" in _features.get(wii, ()) else 0
+        done = False
+        try:
+            conn.settimeout(timeout)
+            reply = run(conn, keep)
+            done = True
+            return reply
+        except (ConnectionError, ClosedEarly):
+            if not kept or not repeat or op not in REPEATABLE:
+                raise
+        finally:
+            if done and keep:
+                _kept[wii] = (conn, served, time.monotonic())
+            else:
+                conn.close()
+
+
+RESUME_MIN = 1 << 20    # a shorter part is not kept (devstream.h DEVSTREAM_RESUME_MIN)
+TRANSFER_ATTEMPTS = 3   # a transfer whose connection is lost continues, this many tries in all
+PART_SUFFIX = ".hbc-part"   # what a broken download leaves beside its local file
+LOST = (OSError, ClosedEarly)   # the connection, not an answer from the Wii
+
+
+@contextlib.contextmanager
+def local_errors():
+    """A local disk's error is not a lost connection: no second try."""
+    try:
+        yield
+    except OSError as exc:
+        raise HBCError(f"on this PC: {exc}") from exc
+
+
+def as_file(data):
+    """Bytes, or a binary file open for reading, as (file, size)."""
+    f = io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data
+    return f, f.seek(0, os.SEEK_END)
+
+
+def file_sum(f, size=None):
+    """(length, CRC-32) of an open file, or of its first `size` bytes."""
+    f.seek(0)
+    done = crc = 0
+    while chunk := f.read(1 << 20 if size is None else min(1 << 20, size - done)):
+        crc = zlib.crc32(chunk, crc)
+        done += len(chunk)
+    return done, crc
+
+
+def frames(data, level=6, offset=0):
     """Yield protocol 2 frames: raw length, wire length, CRC-32, wire bytes."""
-    for i in range(0, len(data), FRAME):
-        raw = data[i:i + FRAME]
+    f, size = as_file(data)
+    while offset < size:
+        with local_errors():
+            f.seek(offset)
+            raw = f.read(min(FRAME, size - offset))
+        if not raw:
+            raise HBCError("the file on this PC became shorter while it was sent")
         wire = zlib.compress(raw, level) if level else raw
         if len(wire) >= len(raw):
             wire = raw
         yield struct.pack(">III", len(raw), len(wire), zlib.crc32(raw)) + wire
+        offset += len(raw)
+
+
+def continuing(remote, offset, size):
+    print(f"hbc.py: {remote}: continuing at {offset / (1 << 20):.1f} of {size / (1 << 20):.1f} MiB",
+          file=sys.stderr)
+
+
+def upload_offset(wii, remote, f, size):
+    """How much of the upload the Wii has from a broken one: the length of
+    remote.part when its CRC-32 is that of the same bytes here, else 0."""
+    part = remote + ".part"
+    try:
+        entry = stat_remote(wii, part)
+        have = entry["size"]
+        if entry["type"] != "f" or not RESUME_MIN <= have <= size:
+            return 0
+        there = checksum(wii, part, have)
+    except ClosedEarly:
+        raise
+    except HBCError:
+        return 0   # none, as a rule; else the upload itself says what is wrong
+    with local_errors():
+        return have if there == file_sum(f, have) else 0
 
 
 def put_file(wii, remote, data, level=6, progress=None):
-    """Upload data; protocol 2 checks every frame's CRC on the Wii.
-    `progress(done, total)` is called as frames are sent."""
+    """Upload data (bytes, or a file open for reading); protocol 2 checks
+    every frame's CRC on the Wii. `progress(done, total)` is called as frames
+    are sent. A big one continues where a broken one ended, this time's or
+    an earlier run's, when the Wii has the feature "offset"."""
+    f, size = as_file(data)
     if proto(wii) < 2:
-        reply = file_request(wii, "P", remote, len(data), data)
+        f.seek(0)
+        reply = file_request(wii, "P", remote, size, f.read())
         if progress:
-            progress(len(data), len(data))
+            progress(size, size)
         return reply
-    with connect(wii) as conn:
+    resume = ("offset" in _features.get(wii, ()) and size >= RESUME_MIN and
+              len(remote.encode("utf-8")) + len(".part") < 256)
+    attempt, offset = 1, None
+    while True:
         try:
-            conn.sendall(file_header("p", remote, len(data)))
-            sent = 0
-            for frame in frames(data, level):
+            if offset is None:
+                offset = upload_offset(wii, remote, f, size) if resume else 0
+            if offset:
+                continuing(remote, offset, size)
+            return put_from(wii, remote, f, size, offset, resume, level, progress)
+        except LOST:
+            if not resume or attempt >= TRANSFER_ATTEMPTS:
+                raise
+            offset = None
+            time.sleep(1)
+        except HBCError as exc:
+            # EIO is also the Wii's word for "nothing came for 10 s": it then
+            # kept the part. After a card error there is none.
+            if exc.code != EIO or not resume or attempt >= TRANSFER_ATTEMPTS:
+                raise
+            offset = upload_offset(wii, remote, f, size)
+            if not offset:
+                raise
+        attempt += 1
+
+
+def put_from(wii, remote, f, size, offset, resume, level, progress):
+    """One framed upload request, its frames from `offset` on."""
+    def run(conn, keep):
+        try:
+            conn.sendall(file_header("p", remote, size, keep | (FLAG_RESUME if resume else 0), offset))
+            sent = offset
+            for frame in frames(f, level, offset):
                 # An answer before the end is a refusal (no room, a bad
                 # path): read it now, before the Wii closes and the reset
                 # drops it.
@@ -573,7 +738,7 @@ def put_file(wii, remote, data, level=6, progress=None):
                 conn.sendall(frame)
                 sent += struct.unpack(">I", frame[:4])[0]
                 if progress:
-                    progress(sent, len(data))
+                    progress(sent, size)
         except OSError:
             # The Wii may refuse early and close; prefer its status to the reset.
             try:
@@ -585,21 +750,76 @@ def put_file(wii, remote, data, level=6, progress=None):
                 pass
             raise
         return recv_reply(conn, f"{remote}: Wii returned")
+    # A resumable one is not simply sent again: put_file looks what is there.
+    return file_exchange(wii, "p", run, repeat=not resume)
 
 
 def get_file(wii, remote, compress=True, progress=None):
-    """Download a file, verifying every frame's CRC (protocol 2).
-    `progress(done, total)` is called as frames arrive."""
+    """Download a file and return its bytes; fetch() for one that is big."""
+    f = io.BytesIO()
+    fetch(wii, remote, f, compress, progress)
+    return f.getvalue()
+
+
+def fetch(wii, remote, f, compress=True, progress=None):
+    """Download into f, a file open for reading and writing, and return the
+    size. Every frame's CRC is checked (protocol 2). `progress(done, total)`
+    is called as frames arrive. With the feature "offset" what f holds
+    already is taken as the start of the file, and a lost connection
+    continues; the whole is then compared with the Wii's CRC-32, and fetched
+    from the start if it differs (the file changed in between)."""
     if proto(wii) < 2:
         data = file_request(wii, "G", remote)
+        with local_errors():
+            f.seek(0)
+            f.truncate()
+            f.write(data)
         if progress:
             progress(len(data), len(data))
-        return data
-    with connect(wii) as conn:
-        conn.sendall(file_header("g", remote, flags=FLAG_COMPRESS if compress else 0))
+        return len(data)
+    resume = "offset" in _features.get(wii, ())
+    attempt, again = 1, False
+    offset = f.seek(0, os.SEEK_END) if resume else 0
+    joined = offset > 0   # f comes from more than one request
+    while True:
+        try:
+            size = get_from(wii, remote, f, offset, compress, progress)
+            if not joined:
+                return size
+            there = checksum(wii, remote, size)
+            with local_errors():
+                here = file_sum(f)
+            if here == there:
+                return size
+            if again:
+                raise HBCError(f"{remote}: it changes while it is read")
+            again, offset, joined = True, 0, False
+        except LOST:
+            if not resume or attempt >= TRANSFER_ATTEMPTS:
+                raise
+            attempt += 1
+            time.sleep(1)
+            offset = f.seek(0, os.SEEK_END)
+            joined = offset > 0
+        except HBCError as exc:
+            if exc.code != EINVAL or not offset:
+                raise
+            offset, joined = 0, False   # shorter than what is here: another file
+
+
+def get_from(wii, remote, f, offset, compress, progress):
+    """One framed download request, its frames from `offset` on."""
+    def run(conn, keep):
+        with local_errors():
+            f.seek(offset)
+            f.truncate()
+        conn.sendall(file_header("g", remote, flags=keep | (FLAG_COMPRESS if compress else 0),
+                                 offset=offset))
         status, size = struct.unpack(">iI", recv_exact(conn, 8))
         check_status(status, f"{remote}: Wii returned")
-        out = bytearray()
+        if offset:
+            continuing(remote, offset, size)
+        done = offset
         while True:
             raw_len, wire_len, crc = struct.unpack(">III", recv_exact(conn, 12))
             if not raw_len:
@@ -607,18 +827,21 @@ def get_file(wii, remote, compress=True, progress=None):
                     check_status(struct.unpack(">i", struct.pack(">I", crc))[0],
                                  "Wii read failed:")
                 break
-            if raw_len > FRAME or wire_len > raw_len or len(out) + raw_len > size:
+            if raw_len > FRAME or wire_len > raw_len or done + raw_len > size:
                 raise HBCError("malformed frame from the Wii")
             wire = recv_exact(conn, wire_len)
             raw = zlib.decompress(wire) if wire_len < raw_len else wire
             if len(raw) != raw_len or zlib.crc32(raw) != crc:
-                raise HBCError(f"CRC mismatch at offset {len(out)}")
-            out += raw
+                raise HBCError(f"CRC mismatch at offset {done}")
+            with local_errors():
+                f.write(raw)
+            done += raw_len
             if progress:
-                progress(len(out), size)
-        if len(out) != size:
-            raise HBCError(f"short download: {len(out)} of {size} bytes")
-        return bytes(out)
+                progress(done, size)
+        if done != size:
+            raise HBCError(f"short download: {done} of {size} bytes")
+        return size
+    return file_exchange(wii, "g", run)
 
 
 def checksum(wii, remote, size=0):
@@ -833,6 +1056,7 @@ def remote_tree(wii, top):
     """List a whole remote tree before anything acts on it. Returns
     (dirs, parents first; {file: (size, mtime)}), paths relative to top
     joined by "/"."""
+    proto(wii)   # many requests may follow: learn whether one connection does
     dirs, files, pending = [], {}, [""]
     while pending:
         rel = pending.pop()
@@ -883,6 +1107,8 @@ def local_tree(local):
         if rel:
             dirs.append(rel)
         for name in sorted(filenames):
+            if name.endswith(PART_SUFFIX):
+                continue   # a broken download's, not part of the tree
             files[f"{rel}/{name}" if rel else name] = os.path.join(dirpath, name)
     return dirs, files
 
@@ -902,25 +1128,26 @@ def read_file(path):
 
 
 def upload(wii, local, remote, out=print, verify=True):
-    data = read_file(local)
-    put_checked(wii, remote, data, out, verify)
-    out(f"{local} -> {remote} ({len(data)} bytes{', read back' if verify else ''})")
-    return len(data)
+    with open(local, "rb") as f:
+        size = put_checked(wii, remote, f, out, verify)
+    out(f"{local} -> {remote} ({size} bytes{', read back' if verify else ''})")
+    return size
 
 
 def put_checked(wii, remote, data, out=print, verify=True):
-    """Upload data, then (verify) have the Wii read the file back (op C):
+    """Upload data (bytes or an open file) and return its size. Then (verify) have the Wii read the file back (op C):
     a size or CRC-32 that differs uploads it again, PUT_ATTEMPTS times in
     all. Protocol 2 already checks each frame as it arrives; this checks
     what the card gives back (through the Wii's cache: no remount)."""
-    want = (len(data), zlib.crc32(data))
+    f, size = as_file(data)
+    want = file_sum(f) if verify else None
     for attempt in range(1, PUT_ATTEMPTS + 1):
-        put_file(wii, remote, data, progress=Progress(remote))
+        put_file(wii, remote, f, progress=Progress(remote))
         if not verify:
-            return
-        got = checksum(wii, remote, len(data))
+            return size
+        got = checksum(wii, remote, size)
         if got == want:
-            return
+            return size
         if attempt < PUT_ATTEMPTS:
             out(f"{remote}: read back {got[0]} bytes, CRC-32 {got[1]:08x}; uploading again")
     raise HBCError(f"{remote}: read back wrong after {PUT_ATTEMPTS} uploads: {got[0]} bytes, "
@@ -928,17 +1155,40 @@ def put_checked(wii, remote, data, out=print, verify=True):
 
 
 def download(wii, remote, local, out=print):
-    data = get_file(wii, remote, progress=Progress(remote))
-    os.makedirs(os.path.dirname(local) or ".", exist_ok=True)
-    with open(local, "wb") as f:
-        f.write(data)
-    out(f"{remote} -> {local} ({len(data)} bytes)")
-    return len(data)
+    """Download to a file beside local that takes its place when whole. A
+    broken one of RESUME_MIN or more stays there, for the next try, when the
+    Wii can continue it."""
+    target = os.path.realpath(local)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if os.path.exists(target) and not os.path.isfile(target):   # /dev/stdout, say
+        data = get_file(wii, remote, progress=Progress(remote))
+        with open(target, "wb") as f:
+            f.write(data)
+        size = len(data)
+    else:
+        part = target + PART_SUFFIX
+        try:
+            with open(part, "r+b" if os.path.exists(part) else "w+b") as f:
+                size = fetch(wii, remote, f, progress=Progress(remote))
+            if os.path.exists(target):
+                shutil.copymode(target, part)
+            os.replace(part, target)
+        except BaseException:   # Ctrl+C too
+            if os.path.exists(part):
+                if "offset" in _features.get(wii, ()) and os.path.getsize(part) >= RESUME_MIN:
+                    print(f"hbc.py: {part} keeps what arrived; the same command continues it",
+                          file=sys.stderr)
+                else:
+                    os.remove(part)
+            raise
+    out(f"{remote} -> {local} ({size} bytes)")
+    return size
 
 
 def put_tree(wii, local, remote, out=print, verify=True):
     """Upload a directory tree. Files bring their parents, so only empty
     directories need a mkdir."""
+    proto(wii)   # as remote_tree
     remote = remote_norm(remote)
     dirs, files = local_tree(local)
     inner = list(files) + dirs
@@ -980,8 +1230,8 @@ def remote_delete(wii, remote, recursive, glob=False, force=False):
         return None
     flags = (FLAG_GLOB if glob else 0) | (FLAG_RECURSIVE if recursive else 0)
     try:
-        with connect(wii, RM_TIMEOUT) as conn:
-            conn.sendall(file_header("E", remote, 0, flags))
+        def run(conn, keep):
+            conn.sendall(file_header("E", remote, 0, flags | keep))
             status, length = struct.unpack(">iI", recv_exact(conn, 8))
             body = recv_exact(conn, length)
             if status < 0 and length == 8:
@@ -992,7 +1242,8 @@ def remote_delete(wii, remote, recursive, glob=False, force=False):
                 partial.partial = True
                 raise partial
             check_status(status, f"{remote}: Wii returned")
-            reply = body
+            return body
+        reply = file_exchange(wii, "E", run, RM_TIMEOUT)
     except HBCError as exc:
         if getattr(exc, "partial", False):
             raise   # some entries are gone: no fallback, say how far it got
@@ -1162,9 +1413,11 @@ def move(wii, src, dst, replace=False, out=print):
     if len(payload) >= 256:
         raise HBCError(f"{dst}: a path on the Wii is under 256 bytes")
     try:
-        with connect(wii) as conn:
-            conn.sendall(file_header("R", src, len(payload), FLAG_REPLACE if replace else 0) + payload)
-            final = recv_reply(conn, f"{src}: Wii returned").decode("utf-8", "replace")
+        def run(conn, keep):
+            conn.sendall(file_header("R", src, len(payload),
+                                     keep | (FLAG_REPLACE if replace else 0)) + payload)
+            return recv_reply(conn, f"{src}: Wii returned").decode("utf-8", "replace")
+        final = file_exchange(wii, "R", run)
     except HBCError as exc:
         if exc.code == ENOSYS:
             raise HBCError("this HBC or app agent cannot rename or move (it needs HBC 1.10.14, "
@@ -1212,11 +1465,13 @@ def move_across(wii, src, dst, replace):
             made.append(dst)
         for rel, path in sorted(files.items()):
             target = remote_join(dst, rel) if rel else dst
-            data = get_file(wii, path, progress=Progress(path))
-            put_file(wii, target, data, progress=Progress(target))
+            with tempfile.TemporaryFile() as f:
+                fetch(wii, path, f, progress=Progress(path))
+                put_file(wii, target, f, progress=Progress(target))
+                want = file_sum(f)
             if not is_dir:
                 made.append(target)
-            if checksum(wii, target) != (len(data), zlib.crc32(data)):
+            if checksum(wii, target, want[0]) != want:
                 raise HBCError(f"{target}: the copy does not match {path}")
     except (OSError, HBCError) as exc:
         for path in made:
@@ -1279,7 +1534,11 @@ def sync(wii, local, remote, delete=False, out=print, checksum_all=False, verify
             for f in [f for f in rfiles if f.startswith(rel + "/")]:
                 del rfiles[f]
             rdirset -= {d for d in rdirset if d == rel or d.startswith(rel + "/")}
-        for rel in sorted(f for f in rfiles if f not in lfiles):
+        def continues(rel):   # what a broken upload left, of a file still to be sent
+            whole = rel.removesuffix(".part")
+            return whole != rel and whole in lfiles and \
+                rfiles.get(whole, (None,))[0] != os.path.getsize(lfiles[whole])
+        for rel in sorted(f for f in rfiles if f not in lfiles and not continues(f)):
             file_request(wii, "D", remote_join(remote, rel))
             del rfiles[rel]
             deleted += 1
@@ -1305,15 +1564,15 @@ def sync(wii, local, remote, delete=False, out=print, checksum_all=False, verify
             if rsize == size and checksum(wii, target, size) == (size, file_crc(path)):
                 skipped += 1
                 continue
-            data = read_file(path)
-            put_checked(wii, target, data, out, verify)
+            with open(path, "rb") as f:
+                size = put_checked(wii, target, f, out, verify)
         except (OSError, HBCError) as exc:
             out(f"{target}: failed: {exc}")
             failed.append(target)
             continue
-        out(f"{path} -> {target} ({len(data)} bytes{', read back' if verify else ''})")
+        out(f"{path} -> {target} ({size} bytes{', read back' if verify else ''})")
         uploaded += 1
-        nbytes += len(data)
+        nbytes += size
     out(f"sync: {uploaded} uploaded ({nbytes} bytes), {skipped} unchanged, {deleted} deleted"
         + (f", {len(failed)} failed" if failed else ""))
     if failed:
@@ -1349,10 +1608,11 @@ def upload_file(path):
 UPLOAD_YES = 1  # HBCA flag: install a ZIP without asking
 
 
-def send(wii, path, args, name=None, yes=False):
+def send(wii, path, args, name=None, yes=False, plain=False):
     """Wiiload path to HBC. `name` (default upload_name(path)) is what HBC's
     play log calls it, unless the app's own agent names it. `yes` installs a
-    ZIP without the question on the Wii (HBC 1.9.5 on)."""
+    ZIP without the question on the Wii (HBC 1.9.5 on). `plain` sends the file
+    alone, for the original Homebrew Channel."""
     data = read_file(path)
     # The PC has CPU to spare, and the Wii's inflate cost does not depend on the level.
     packed = zlib.compress(data, 9)
@@ -1372,10 +1632,10 @@ def send(wii, path, args, name=None, yes=False):
     if label and len(label) + 1 + len(shown) <= 63:
         label += b"\0" + shown
     flags = UPLOAD_YES if yes else 0
-    if label or flags:
+    if flags or (label and not plain):
         try:
             request(wii, struct.pack(">4sHH", b"HBCA", len(label), flags), label)
-        except HBCError:
+        except (OSError, HBCError):
             pass  # an HBC before 1.9.1 (or an agent app): no name, nothing else changes
     with connect(wii) as conn:
         conn.sendall(header + packed + argv)
@@ -1388,12 +1648,14 @@ def upload_seq(wii):
         st = status(wii)
     except (OSError, HBCError):
         return None
+    _features[wii] = st.get("features") or []   # for upload_outcome
     if st.get("agent") or st.get("proto", 0) < 6:
         return None
     return (st.get("upload") or {}).get("seq", 0)
 
 
 UPLOAD_POLL_S = 0.5    # upload_outcome: the least time between two HBCS polls
+UPLOAD_WAIT_MS = 5000  # HBCW: how long HBC may hold its answer (devnet.c UPLOAD_WAIT_MAX_MS)
 NO_WAIT_SECONDS = 8   # send --no-wait: the longest it looks for HBC's verdict
 
 
@@ -1410,12 +1672,25 @@ def upload_outcome(wii, before, seconds=60, quick=False):
     10 s (nandget), or an upload of HBC itself, brings HBC back with its
     counter at 0, never above `before`: an HBC that says `uptime_ms` (1.16.1)
     shows it started since, and that is "launched"; an older one runs out
-    the whole `seconds`."""
+    the whole `seconds`.
+
+    An HBC with the feature "wait" is asked with HBCW instead, which it
+    answers when the result is there: a poll every 0.5 s could take port
+    4299 off the network for minutes (docs/research/ios-tcp.md)."""
     start = time.monotonic()
     deadline, silent = start + seconds, None
+    can_wait = "wait" in _features.get(wii, ())
     while time.monotonic() < deadline:
+        # After a failure HBCS again: what answers next may be an app's
+        # agent or another HBC, and neither need know HBCW.
+        waiting = can_wait and silent is None
         try:
-            st = json.loads(request(wii, b"HBCS", timeout=POLL_TIMEOUT))
+            if waiting:
+                ms = min(UPLOAD_WAIT_MS, max(0, int((deadline - time.monotonic()) * 1000)))
+                st = json.loads(request(wii, struct.pack(">4sIH", b"HBCW", before, ms),
+                                        timeout=POLL_TIMEOUT + ms / 1000))
+            else:
+                st = json.loads(request(wii, b"HBCS", timeout=POLL_TIMEOUT))
             silent = None
         except (OSError, HBCError):
             # HBC answers throughout, popups included; a launched app
@@ -1438,6 +1713,7 @@ def upload_outcome(wii, before, seconds=60, quick=False):
         # HBC serves one request at a time and each costs it about a second
         # of its network thread while a popup is up: polling faster only
         # queues requests behind each other (and fills its listen backlog).
+        # HBCW has waited on the Wii already, unless HBC cut it short.
         time.sleep(UPLOAD_POLL_S)
     if quick:
         return {"result": "unknown"}
@@ -1676,7 +1952,7 @@ report and exits with status 3.
     hbc.py run build/myapp.dol level2
     hbc.py run build/myapp.dol -- --verbose""",
     "send": """\
-hbc.py send [--name NAME] [--yes] [--no-wait] FILE [ARGS...]
+hbc.py send [--name NAME] [--yes] [--no-wait] [--plain] FILE [ARGS...]
 
 Sends FILE to the Wii and starts it, without waiting for output: Wiiload,
 like the devkitPro wiiload tool. A .zip is installed to the SD card after
@@ -1692,7 +1968,12 @@ as soon as HBC shows one, or stops answering (the app took over), and never
 takes longer than 8 s. Use it when the app replaces HBC and the next step is
 `hbc.py wait` (a bench test). Without it, an app that ends within 10 s of
 starting leaves send waiting the full 60 s for a verdict HBC lost on its
-restart. An error HBC reports within that time is still reported.""",
+restart. An error HBC reports within that time is still reported.
+
+--plain is for the original Homebrew Channel: it sends the file and nothing
+else, as that channel knows Wiiload only. Leave it on its list of apps: with
+its HOME menu open (where it shows its IP address) it takes no upload.
+--name, --yes and --no-wait do nothing with --plain.""",
     "log": """\
 hbc.py log
 
@@ -1734,6 +2015,9 @@ hbc.py get [-r] PATH [LOCAL]
 Downloads a file, or with -r a whole folder. LOCAL defaults to the file's
 name in the current folder; an existing local folder gets the file inside
 it. Every 64 KiB is checked with a CRC-32 and compressed when that helps.
+The local file is replaced only once the new one is whole. A lost connection
+continues where it broke; if it stays away, what arrived (1 MiB or more)
+waits in NAME.hbc-part and the same command continues it (protocol 10).
 
     hbc.py get sd:/apps/myapp/save.dat
     hbc.py get -r sd:/apps/myapp backup/myapp""",
@@ -1743,7 +2027,8 @@ hbc.py put [-r] [--no-verify] LOCAL PATH
 Uploads a file, or with -r a whole folder. Missing folders on the Wii are
 made. A PATH ending in "/" means "into this folder": put app.dol
 sd:/apps/myapp/ writes sd:/apps/myapp/app.dol. A broken transfer leaves no
-half-written file. Each file is then read back on the Wii and its size and
+half-written file: at most PATH.part (1 MiB or more), which the same command
+continues (protocol 10). Each file is then read back on the Wii and its size and
 CRC-32 checked; one that differs is uploaded again, twice at most.
 --no-verify skips the read, which takes a while on a large file. An app
 put under sd:/apps shows in HBC's list at once.""",
@@ -1936,7 +2221,8 @@ COMMAND_FLAGS = {"-r": ("recursive", ("get", "put", "rm")),
                  "--replace": ("replace", ("mv", "rename")),
                  "--force": ("force", ("rm",)),
                  "--yes": ("yes", ("send", "run")),
-                 "--no-wait": ("no_wait", ("send",))}
+                 "--no-wait": ("no_wait", ("send",)),
+                 "--plain": ("plain", ("send",))}
 VALUE_FLAGS = {"--elf": ("elf", ("crash",)),
                "--name": ("name", ("send", "run"))}
 
@@ -2050,10 +2336,20 @@ def main(argv=None):
             print(wait(wii, float(args[0]) if args else 90))
         elif cmd == "send":
             need(1, "FILE [ARG ...]")
-            if exit_app(wii):
+            if flags.get("plain"):
+                send(wii, args[0], args[1:], plain=True)
+                return
+            exited = exit_app(wii)
+            if exited:
                 print("hbc.py: the running app exited to HBC", file=sys.stderr)
-            before = upload_seq(wii)
-            send(wii, args[0], args[1:], flags.get("name"), flags.get("yes", False))
+            # The original Homebrew Channel knows Wiiload only: no more questions.
+            plain = exited is None
+            if plain:
+                print("hbc.py: no version from the Wii, sending the file alone. The original "
+                      "Homebrew Channel takes it only with its HOME menu closed",
+                      file=sys.stderr)
+            before = None if plain else upload_seq(wii)
+            send(wii, args[0], args[1:], flags.get("name"), flags.get("yes", False), plain)
             if before is not None:
                 quick = flags.get("no_wait", False)
                 result = check_outcome(upload_outcome(wii, before, NO_WAIT_SECONDS if quick else 60, quick))

@@ -47,6 +47,9 @@ void loader_signal_threads (void);
 bool loader_gecko_initialized (void);
 bool loader_tcp_initializing (void);
 bool loader_tcp_initialized (void);
+// Whether a request may keep the network thread waiting: not while HBC leaves
+// or restarts its network.
+bool loader_tcp_may_wait (void);
 // Times the network came up since HBC started.
 u32 loader_net_starts (void);
 u32 loader_tcp_stack_used (void);

@@ -42,7 +42,9 @@ SEEN = "sd:/hbc/apps_seen.txt"
 DOL = (root / "tests/apps/agent_app/agent_app.dol").read_bytes()
 CHANNEL = str(root / "channel/channelapp/channelapp-channel.dol")
 OUT = pathlib.Path(os.environ.get("WII_BENCH_OUT", "."))
-ROWS = {0: (68, 124), 1: (133, 188)}   # list layout, y range of a button; x 160-480
+# List layout, y range of the first and second app's button, under the shop's;
+# x 160-480.
+ROWS = {0: (133, 188), 1: (198, 252)}
 failed = []
 outages = []
 t0 = time.monotonic()
@@ -157,6 +159,9 @@ def dev_hbc():
     while patient(status)["device"] != "sd" and time.monotonic() < deadline:
         time.sleep(0.5)
     time.sleep(2)
+    if options()["layout"] != "list":   # ROWS are the list's; HBC starts with the grid
+        patient(hbc.send_buttons, wii, "2")
+        time.sleep(2)
 
 
 def send_identical(data):

@@ -254,33 +254,6 @@ msgstr "システムメニューへ戻る"
 msgid "Shutdown"
 msgstr "シャットダウン"
 
-# note: a non-breaking space is used in "Homebrew Channel" here.
-#: source/update.c:232
-#, c-format
-msgid ""
-"An update to the Homebrew Channel (version %s, replacing the installed "
-"version %s) is available for installation, do you want to update now?\n"
-"\n"
-"Release notes:\n"
-"\n"
-"%s"
-msgstr ""
-"Homebrew Channelに利用可能な更新があります。 （バージョン%s、現在のバージョ"
-"ン%sを置換） 今すぐ更新しますか。\n"
-"\n"
-"リリース ノート :\n"
-"\n"
-"%s"
-
-#: source/update.c:262
-#, c-format
-msgid "Downloading Update (%u kB)"
-msgstr "更新をダウンロード中 (%u kB)"
-
-#: source/update.c:304
-msgid "Download failed"
-msgstr "ダウンロードが失敗しました。"
-
 #: source/widgets.c:16
 msgid "<no description>"
 msgstr "<詳細情報はありません >"

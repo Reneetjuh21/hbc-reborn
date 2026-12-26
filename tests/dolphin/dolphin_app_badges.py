@@ -31,7 +31,7 @@ import testenv  # noqa: E402,F401  tools/ and every test layer on sys.path
 from waits import wait_until  # noqa: E402
 import dolphin_smoke  # noqa: E402
 import hbc  # noqa: E402
-from dolphin_meta import PAD_MAP, PAD_SETTINGS, Pad, launch, shot  # noqa: E402
+from dolphin_meta import PAD_MAP, PAD_SETTINGS, Pad, launch, list_layout, shot  # noqa: E402
 
 APPS = ("1 Already run", "2 Never run", "3 Updated app")
 
@@ -102,6 +102,7 @@ def main():
         pad.send("stick 0 -1; wait 1")   # the pointer off the screen
         pad.done()
         check(options()["badges"] == "off", "App badges are off by default")
+        list_layout(wii)
 
         hbc.send_buttons(wii, "1")
         wait_until(lambda: options()["open"], 10)

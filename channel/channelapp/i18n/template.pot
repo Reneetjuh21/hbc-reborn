@@ -280,26 +280,6 @@ msgstr ""
 msgid "Shutdown"
 msgstr ""
 
-#: source/update.c:232
-#, c-format
-msgid ""
-"An update to the Homebrew Channel (version %s, replacing the installed "
-"version %s) is available for installation, do you want to update now?\n"
-"\n"
-"Release notes:\n"
-"\n"
-"%s"
-msgstr ""
-
-#: source/update.c:262
-#, c-format
-msgid "Downloading Update (%u kB)"
-msgstr ""
-
-#: source/update.c:304
-msgid "Download failed"
-msgstr ""
-
 #: source/widgets.c:16
 msgid "<no description>"
 msgstr ""

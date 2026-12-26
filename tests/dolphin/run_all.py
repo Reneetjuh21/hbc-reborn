@@ -46,6 +46,7 @@ AGENT_CRASH = APPS / "agent_app/agent_app-crash.dol"
 # name, script, arguments, files that must exist, seconds allowed
 TESTS = [
     ("smoke", "dolphin_smoke.py", [], [], 300),
+    ("transfers", "dolphin_transfers.py", [], ["apps/netlog_app/netlog_app.dol"], 300),
     ("slotled", "dolphin_slotled.py", [], ["apps/slotled_app/slotled_app.dol"], 300),
     ("usbguard", "dolphin_usbguard.py", [], ["apps/usbguard_app/usbguard_app.dol"], 300),
     ("wpad_queue", "dolphin_wpad_queue.py", [],

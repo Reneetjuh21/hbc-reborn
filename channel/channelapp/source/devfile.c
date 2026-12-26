@@ -61,6 +61,8 @@ static void put_u32(u8 *p, u32 v) {
 	p[3] = v;
 }
 
+static bool may_keep;   // no error reply and no failed send in this request
+
 // On a non-blocking socket whose send buffer fills, IOS can report a whole
 // block as sent after queueing only part of it (seen on a Wii at the 4 KiB
 // mark; Dolphin uses host sockets and does not). Send blocking instead.
@@ -73,16 +75,26 @@ bool devfile_send_all(s32 s, const void *data, u32 len) {
 	ok = tcp_write(s, data, len, NULL, NULL);
 	if (flags >= 0)
 		net_fcntl(s, F_SETFL, flags);
+	if (!ok)
+		may_keep = false;
 	return ok;
 }
 
 // Reply header: s32 status (0 or -errno), u32 payload length.
 bool devfile_reply(s32 s, s32 status, const void *data, u32 len) {
-	u8 hdr[8];
+	u8 hdr[8 + 256];
 
+	if (status < 0)
+		may_keep = false;
 	put_u32(hdr, status);
 	put_u32(hdr + 4, len);
-	if (!devfile_send_all(s, hdr, sizeof(hdr)))
+	// A short reply in one piece: in two, the second can wait for the PC's
+	// delayed acknowledgement of the first.
+	if (len && len <= sizeof(hdr) - 8) {
+		memcpy(hdr + 8, data, len);
+		return devfile_send_all(s, hdr, 8 + len);
+	}
+	if (!devfile_send_all(s, hdr, 8))
 		return false;
 	return !len || devfile_send_all(s, data, len);
 }
@@ -912,6 +924,8 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 	u8 op = hdr[4];
 	u16 path_len = get_u16(hdr + 6);
 	u32 size = get_u32(hdr + 8);
+	// Ops p and g: where the frames start (feature "offset"); 0 from older clients.
+	u32 offset = op == 'p' || op == 'g' ? get_u32(hdr + 12) : 0;
 	bool trailing_slash;
 	struct stat st;
 	s32 err;
@@ -947,6 +961,10 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 	case 'P':
 	case 'p':
 		// An oversized upload cannot be drained sensibly; the reply closes it.
+		if (offset > size) {
+			devfile_reply(s, -EINVAL, NULL, 0);
+			break;
+		}
 		if (size > DEVFILE_PUT_MAX) {
 			devfile_reply(s, -EFBIG, NULL, 0);
 			break;
@@ -957,14 +975,15 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 			break;
 		}
 		// Over a read-only file: refused before any data, as a normal FS does.
-		err = !stat(path, &st) && (path_attr(path, &st) & FA_RO) ? -EACCES : room_for(path, size);
+		err = !stat(path, &st) && (path_attr(path, &st) & FA_RO) ? -EACCES : room_for(path, size - offset);
 		if (err) {
 			devfile_reply(s, err, NULL, 0);
 			break;
 		}
 		make_parents(path);
 		snprintf(part, sizeof(part), "%s.part", path);
-		err = op == 'p' ? devstream_put(s, path, part, size, &devfile_last.st)
+		err = op == 'p' ? devstream_put(s, path, part, size, offset,
+									hdr[5] & DEVNET_FLAG_RESUME, &devfile_last.st)
 						: file_put_raw(s, path, part, size);
 		if (!err && changed)
 			changed(path);
@@ -977,7 +996,7 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 		file_get_raw(s, path);
 		break;
 	case 'g':
-		devstream_get(s, path, hdr[5] & DEVNET_FLAG_COMPRESS, &devfile_last.st);
+		devstream_get(s, path, offset, hdr[5] & DEVNET_FLAG_COMPRESS, &devfile_last.st);
 		break;
 	case 'L':
 		file_list(s, path);
@@ -1022,9 +1041,17 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 	}
 }
 
-void devfile_handle(s32 s, const u8 *hdr, s32 prio, s32 restore_prio,
+bool devfile_handle(s32 s, const u8 *hdr, s32 prio, s32 restore_prio,
 					devfile_change_fn changed) {
 	u64 start = gettime();
+	bool keep = hdr[5] & DEVNET_FLAG_KEEP;
+
+	may_keep = true;
+	if (keep) {
+		u32 on = 1;
+
+		net_setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	}
 
 	memset(&devfile_last, 0, sizeof(devfile_last));
 	devfile_last.op = hdr[4];
@@ -1035,7 +1062,7 @@ void devfile_handle(s32 s, const u8 *hdr, s32 prio, s32 restore_prio,
 		if (hdr[4] == 'R' && get_u16(hdr + 6) < DEVFILE_PATH_MAX && get_u32(hdr + 8) < DEVFILE_PATH_MAX)
 			drain(s, get_u16(hdr + 6) + get_u32(hdr + 8));
 		devfile_reply(s, -ENOMEM, NULL, 0);
-		return;
+		return false;
 	}
 
 	abort_requested = false;
@@ -1051,6 +1078,7 @@ void devfile_handle(s32 s, const u8 *hdr, s32 prio, s32 restore_prio,
 	free(chunk);
 	chunk = NULL;
 	devfile_last.total = diff_ticks(start, gettime());
+	return keep && may_keep && !abort_requested;
 }
 
 char devfile_progress(const char **name, u32 *done, u32 *total) {

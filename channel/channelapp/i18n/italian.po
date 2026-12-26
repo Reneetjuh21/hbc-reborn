@@ -256,33 +256,6 @@ msgstr "Ritorna al Menu di Sistema"
 msgid "Shutdown"
 msgstr "Spegni"
 
-#: source/update.c:232
-#, c-format
-msgid ""
-"An update to the Homebrew Channel (version %s, replacing the installed "
-"version %s) is available for installation, do you want to update now?\n"
-"\n"
-"Release notes:\n"
-"\n"
-"%s"
-msgstr ""
-"È disponibile per l'installazione un aggiornamento di Homebrew Channel "
-"(versione %s, in sostituzione della versione %s installata); vuoi eseguire "
-"adesso l'aggiornamento?\n"
-"\n"
-"Note sulla versione:\n"
-"\n"
-"%s"
-
-#: source/update.c:262
-#, c-format
-msgid "Downloading Update (%u kB)"
-msgstr "Download (%u kB)"
-
-#: source/update.c:304
-msgid "Download failed"
-msgstr "Download non riuscito"
-
 #: source/widgets.c:16
 msgid "<no description>"
 msgstr "<nessuna descrizione>"

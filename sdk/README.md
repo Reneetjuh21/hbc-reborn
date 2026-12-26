@@ -15,6 +15,7 @@ API, and exactly what the library changes on the Wii.
 | [wiispk](wiispk/README.md) | Clean Wii Remote speaker sound | zlib | Nothing saved; the remote's Bluetooth link stays in sniff mode once set, as the Wii's own software leaves it |
 | [slotled](slotled/README.md) | The disc-slot light: levels, effects, IOS patterns, the saved setting | zlib | Only the light, except `slotled_save_level`, which writes one byte of SYSCONF |
 | [mboard](mboard/README.md) | Message Board posts, mail to other Wiis, the address book, the play history | Public domain | Writes the WiiConnect24 mail boxes and address book on the NAND; the play history needs AHBPROT |
+| [wc24](wc24/README.md) | What WiiConnect24 is set up for: WiiLink, Nintendo's, your own server | Public domain | Nothing: reads only |
 | [mii](mii/README.md) | Miis: read, make, edit and draw them, the Mii database, a Remote's Miis | Public domain | Writes the Mii database or a Remote's Miis only when the app saves |
 | [usbguard](usbguard/README.md) | An app that survives a stuck USB drive: guarded calls, mounts and IOS reloads, a warning, the software unplug | Public domain | Nothing, except `usbguard_free`, which disables the stuck drive's USB port until it is replugged |
 
@@ -41,7 +42,7 @@ their folders in November 2026, and HBC 1.16.0 removed the old paths: use
 HBC itself is GPL v2 or later ([COPYING](../COPYING)). The SDKs are licensed
 so that apps of any licence can use them, apart from the agent:
 
-- **Public domain** (`hbc_netlog`, `mboard`, `mii`, `usbguard`): no conditions. Copy,
+- **Public domain** (`hbc_netlog`, `mboard`, `mii`, `usbguard`, `wc24`): no conditions. Copy,
   change and ship them in anything, open or closed, with no credit needed.
 - **zlib** (`wiispk`, `slotled`): use them in anything, including closed apps,
   on three conditions:

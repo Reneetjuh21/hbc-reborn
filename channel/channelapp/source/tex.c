@@ -14,7 +14,16 @@
 
 #define SCREENSHOT_FILENAME "/hbc-%03u.png"
 
+// The largest PNG read from a card: an icon is 128x48, some 20 KB. A bigger
+// file is not one, and might not fit in memory.
+#define PNG_FILE_MAX (1024 * 1024)
+
 static u32 screenshot_index = 0;
+
+typedef struct {
+	const u8 *data;
+	u32 left;
+} png_source;
 
 void tex_free (gfx_entity *entity) {
 	if (!entity)
@@ -30,9 +39,13 @@ static void pngcb_error (png_structp png_ptr, png_const_charp error_msg) {
 
 static void pngcb_read (png_structp png_ptr, png_bytep data,
 						png_size_t length) {
-	u8 **p = (u8 **) png_get_io_ptr (png_ptr);
-	memcpy (data, *p, length);
-	*p += length;
+	png_source *src = (png_source *) png_get_io_ptr (png_ptr);
+
+	if (length > src->left)
+		png_error (png_ptr, "the file is cut short");
+	memcpy (data, src->data, length);
+	src->data += length;
+	src->left -= length;
 }
 
 gfx_entity * tex_from_png(const u8 *data, u32 size, u16 width, u16 height) {
@@ -41,6 +54,7 @@ gfx_entity * tex_from_png(const u8 *data, u32 size, u16 width, u16 height) {
 	png_infop info_ptr;
 	png_uint_32 w, h;
 	png_bytepp rows;
+	png_source src = { data, size };
 
 	u8 *pixels;
 	u8 *s, *d;
@@ -49,7 +63,7 @@ gfx_entity * tex_from_png(const u8 *data, u32 size, u16 width, u16 height) {
 
 	gfx_entity *entity;
 
-	res = png_sig_cmp ((u8 *) data, 0, 4);
+	res = size < 8 ? -1 : png_sig_cmp ((u8 *) data, 0, 8);
 	if (res) {
 		gprintf ("png_sig_cmp failed: %d\n", res);
 
@@ -80,17 +94,24 @@ gfx_entity * tex_from_png(const u8 *data, u32 size, u16 width, u16 height) {
 		return NULL;
 	}
 
-	png_set_read_fn (png_ptr, &data, pngcb_read);
+	png_set_read_fn (png_ptr, &src, pngcb_read);
+	// Texts, colour profiles and the like say nothing HBC uses, and unpacking
+	// them has had bugs (CVE-2026-46675, in libpng before 1.6.59): skip them.
+	// Not tRNS, the transparent colours.
+	png_set_keep_unknown_chunks (png_ptr, PNG_HANDLE_CHUNK_NEVER, NULL, -1);
 	png_set_user_limits (png_ptr, width, height);
 	png_set_add_alpha (png_ptr, 0xff, PNG_FILLER_BEFORE);
+	// Whatever the file holds, four bytes a pixel: greys as RGB, 16 bits as 8.
 	png_read_png (png_ptr, info_ptr, PNG_TRANSFORM_PACKING |
-					PNG_TRANSFORM_EXPAND | PNG_TRANSFORM_SWAP_ALPHA,
+					PNG_TRANSFORM_EXPAND | PNG_TRANSFORM_SWAP_ALPHA |
+					PNG_TRANSFORM_GRAY_TO_RGB | PNG_TRANSFORM_STRIP_16,
 					(png_voidp)NULL);
 
 	w = png_get_image_width (png_ptr, info_ptr);
 	h = png_get_image_height (png_ptr, info_ptr);
 
-	if ((w != width) || (h != height)) {
+	if ((w != width) || (h != height) ||
+			png_get_rowbytes (png_ptr, info_ptr) != w * 4) {
 		gprintf ("invalid png dimension!\n");
 		png_destroy_read_struct (&png_ptr, &info_ptr, (png_infopp)NULL);
 
@@ -147,6 +168,9 @@ gfx_entity * tex_from_png_file(const char *fn, const struct stat *st,
 	u8 *buf;
 	int fd;
 	gfx_entity *entity;
+
+	if (st->st_size <= 0 || st->st_size > PNG_FILE_MAX)
+		return NULL;
 
 	fd = open (fn, O_RDONLY);
 

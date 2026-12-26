@@ -1,6 +1,6 @@
 # The Homebrew Channel (reborn)
 
-[![CI](https://github.com/Monsterray/hbc-reborn/actions/workflows/ci.yml/badge.svg)](https://github.com/Monsterray/hbc-reborn/actions/workflows/ci.yml)
+[![CI](https://github.com/Reneetjuh21/hbc-reborn/actions/workflows/ci.yml/badge.svg)](https://github.com/Reneetjuh21/hbc-reborn/actions/workflows/ci.yml)
 
 A maintained fork of [The Homebrew Channel](https://github.com/fail0verflow/hbc)
 for the Nintendo Wii. It builds with current devkitPro on Windows, Linux, and
@@ -9,7 +9,7 @@ LAN you can query the Wii, move files to and from its SD card, launch apps,
 and stream their `printf` output back, with checksummed and compressed
 transfers.
 
-Current release: **1.16.0**. Title ID `00010001-4F484243` (`OHBC`), so the
+Current release: **1.17.0**. Title ID `00010001-4F484243` (`OHBC`), so the
 channel installs next to the official Homebrew Channel (`LULZ`) instead of
 replacing it.
 
@@ -44,7 +44,7 @@ Wiiload itself.
 export HBC_WII=192.168.1.50        # your Wii's IP (PowerShell: $env:HBC_WII = "...")
 
 # 1. Run this HBC build on the Wii without installing anything
-python3 tools/hbc.py send channel/channelapp/channelapp-channel.dol
+python3 tools/hbc.py send --plain channel/channelapp/channelapp-channel.dol   # --plain: from the original HBC
 python3 tools/hbc.py wait          # prints the version once it is up
 
 # 2. Develop against it
@@ -67,6 +67,9 @@ fork (1.2.0 or later), either sent as a DOL like this or installed as the WAD.
 
 ## Using the channel
 
+The **Shop** tile, first in the app list, finds and installs apps from the
+[Open Shop Channel](https://oscwii.org): [docs/using-hbc.md](docs/using-hbc.md#the-shop).
+
 Hold-to-repeat and page-turning in the app picker, **New** and **Updated**
 badges on apps, and your own app order: [docs/using-hbc.md](docs/using-hbc.md).
 
@@ -81,6 +84,7 @@ README has a quick start, the API, and what it changes on the Wii.
 | [hbc_agent](sdk/hbc_agent/README.md) | HBC's tools inside your running app: `hbc.py` file commands, status and restart, crash reports, a HOME overlay |
 | [wiispk](sdk/wiispk/README.md) | Clean Wii Remote speaker sound (HBC's HOME menu uses it) |
 | [mboard](sdk/mboard/README.md) | Message Board posts, mail to other Wiis, the Address Book, the play history (HBC's play log is its writer) |
+| [wc24](sdk/wc24/README.md) | What WiiConnect24 is set up for: WiiLink, Nintendo's old servers, or your own |
 | [slotled](sdk/slotled/README.md) | The disc-slot light: levels, effects, IOS patterns, the saved setting |
 | [mii](sdk/mii/README.md) | Miis: read, make, edit and draw them, the Mii database, a Remote's Miis |
 | [usbguard](sdk/usbguard/README.md) | Survive a stuck USB drive: guarded calls, mounts and IOS reloads, a warning, the software unplug (HBC's start-up uses it) |

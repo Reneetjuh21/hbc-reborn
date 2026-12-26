@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import select
 import socket
 import struct
 import sys
@@ -68,6 +69,16 @@ class FakeHBC:
         self.attrs = {}          # path -> FAT attribute bits (op A, listings)
         self.full = set()        # paths whose put fails with ENOSPC
         self.mii_faces = (0, b"Saved Mii faces to sd:/mii/RFL_Res.dat (671 KB)")  # HBCM's reply
+        self.features = []        # HBCS "features" (protocol 10): "keep", "wait"
+        self.connections = 0
+        self.keep_max = 32        # devkeep.h DEVKEEP_REQUESTS
+        self.keep_idle = 1.0      # DEVKEEP_IDLE_MS
+        self.keep_break = None    # close a kept connection as this op arrives, once
+        self.cuts = []            # frames each next transfer carries before it is cut off
+        self.cut_eio = False      # a cut upload is answered with EIO: the line went quiet
+        self.transfers = []       # (op, path, offset) of every p and g
+        self.waits = []           # HBCW: (seq, ms)
+        self.result_delay = None  # seconds before an upload's result is there
         self.lock = threading.Lock()
         threading.Thread(target=self.serve, daemon=True).start()
 
@@ -75,10 +86,28 @@ class FakeHBC:
         while True:
             conn, (addr, _) = self.sock.accept()
             with conn, self.lock:
+                self.connections += 1
+                served, keep = 0, True
                 try:
-                    self.handle(conn, addr)
+                    while keep and (not served or self.next_request(conn)):
+                        served += 1
+                        self.keep_asked = self.failed = False
+                        self.handle(conn, addr)
+                        # As devfile_handle(): any error reply ends it.
+                        keep = ("keep" in self.features and self.keep_asked and
+                                not self.failed and served < self.keep_max)
                 except OSError:
                     pass
+
+    def next_request(self, conn):
+        """devkeep_next(): whether another request came in time."""
+        if not select.select([conn], [], [], self.keep_idle)[0]:
+            return False
+        peek = conn.recv(5, socket.MSG_PEEK)
+        if self.keep_break and peek[4:5] == self.keep_break.encode():
+            self.keep_break = None
+            return False
+        return bool(peek)
 
     @staticmethod
     def recv(conn, n):
@@ -91,6 +120,7 @@ class FakeHBC:
         return data
 
     def reply(self, conn, status, payload=b""):
+        self.failed = self.failed or status < 0
         conn.sendall(struct.pack(">iI", status, len(payload)) + payload)
 
     def letters(self, path):
@@ -169,11 +199,19 @@ class FakeHBC:
         magic = hdr[:4]
         if magic == b"HBCV":
             conn.sendall(b"1.5.0 agent\0" if self.agent else self.version.encode() + b"\0")
-        elif magic == b"HBCS":
+        elif magic == b"HBCS" or (magic == b"HBCW" and "wait" in self.features and not self.agent):
+            if magic == b"HBCW":
+                seq, ms = struct.unpack(">IH", hdr[4:10])
+                self.waits.append((seq, ms))
+                end = time.monotonic() + ms / 1000
+                while (self.upload or {}).get("seq", 0) == seq and time.monotonic() < end:
+                    time.sleep(0.01)
             st = {"version": "1.2.0", "proto": 2, "log": self.log,
                   "time": int(time.time()) + self.clock}
             if self.next_result is not None:
                 st.update(proto=6, upload=self.upload)
+            if self.features:
+                st["features"] = self.features
             if getattr(self, "uptime_ms", None) is not None:
                 st["uptime_ms"] = self.uptime_ms
             if self.agent:
@@ -229,13 +267,18 @@ class FakeHBC:
             self.uploads.append((zlib.decompress(data) if size_un else data, args))
             if self.next_result is not None and not self.keep_result:
                 seq = (self.upload or {}).get("seq", 0) + 1
-                self.upload = dict(self.next_result, seq=seq, ago_ms=0)
+                result = dict(self.next_result, seq=seq, ago_ms=0)
+                if self.result_delay:
+                    threading.Timer(self.result_delay, setattr, (self, "upload", result)).start()
+                else:
+                    self.upload = result
             if self.log and b"log-me" in args:
                 threading.Thread(target=self.send_log, args=(b"hello from the app\n",),
                                  daemon=True).start()
         elif magic == b"HBCF":
             op = chr(hdr[4])
-            path_len, size = struct.unpack(">HI", hdr[6:12])
+            self.keep_asked = bool(hdr[5] & 0x80)
+            path_len, size, offset = struct.unpack(">HII", hdr[6:16])
             path = self.recv(conn, path_len).decode()
             self.requests.append((op, path))
             if op in "pP" and path.endswith("/"):
@@ -268,8 +311,25 @@ class FakeHBC:
                 while conn.recv(65536):
                     pass
             elif op == "p":
-                data, left = bytearray(), size
+                self.transfers.append((op, path, offset))
+                part = path + ".part"
+                if offset and len(self.files.get(part, b"")) != offset:
+                    return self.reply(conn, -EINVAL)
+                data, left = bytearray(self.files.get(part, b"")[:offset]), size - offset
+                cut = self.cuts.pop(0) if self.cuts else None
                 while left:
+                    if cut == 0:   # as devstream_put(): kept from 1 MiB on, when asked
+                        self.files.pop(part, None)
+                        if hdr[5] & 0x40 and len(data) >= 1 << 20:
+                            self.files[part] = bytes(data)
+                        if self.cut_eio:
+                            self.reply(conn, -5)
+                            conn.shutdown(socket.SHUT_WR)
+                            while conn.recv(65536):
+                                pass
+                            return
+                        raise ConnectionError("cut")
+                    cut = cut and cut - 1
                     raw_len, wire_len, crc = struct.unpack(">III", self.recv(conn, 12))
                     wire = self.recv(conn, wire_len)
                     raw = zlib.decompress(wire) if wire_len < raw_len else wire
@@ -279,13 +339,20 @@ class FakeHBC:
                     data += raw
                     left -= raw_len
                 self.make_dirs(parent(path))
+                self.files.pop(part, None)
                 self.files[path] = bytes(data)
                 self.mtimes[path] = int(time.time()) + self.clock
                 self.reply(conn, 0)
             elif op == "g":
                 data = self.files[path]
+                self.transfers.append((op, path, offset))
+                if offset > len(data):
+                    return self.reply(conn, -EINVAL)
                 conn.sendall(struct.pack(">iI", 0, len(data)))
-                for frame in hbc.frames(data, level=6 if hdr[5] & 1 else 0):
+                cut = self.cuts.pop(0) if self.cuts else None
+                for n, frame in enumerate(hbc.frames(data, 6 if hdr[5] & 1 else 0, offset)):
+                    if n == cut:
+                        raise ConnectionError("cut")
                     conn.sendall(frame)
                 conn.sendall(bytes(12))
             elif op == "L":
@@ -384,6 +451,8 @@ class FakeHBC:
 
 
 class HBCToolTest(unittest.TestCase):
+    features = ()   # an HBC before protocol 10; KeptConnectionTest has them
+
     @classmethod
     def setUpClass(cls):
         cls.fake = FakeHBC()
@@ -407,6 +476,13 @@ class HBCToolTest(unittest.TestCase):
         self.fake.version = "1.2.0"
         self.fake.attrs = {}
         self.fake.full = set()
+        self.fake.features = list(self.features)
+        self.fake.cuts = []
+        self.fake.cut_eio = False
+        self.fake.transfers = []
+        for cache in (hbc._proto, hbc._features):
+            cache.clear()
+        self.addCleanup(hbc.drop_kept, WII)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = pathlib.Path(tmp.name)
@@ -625,7 +701,9 @@ class HBCToolTest(unittest.TestCase):
         try:
             start = time.monotonic()
             self.cli("send", str(app))
-            self.assertLess(time.monotonic() - start, 5)
+            # HBCW may hold the first answer: a count of 0 looks like no news.
+            held = hbc.UPLOAD_WAIT_MS / 1000 if self.features else 0
+            self.assertLess(time.monotonic() - start, 5 + held)
         finally:
             self.fake.uptime_ms = None
 
@@ -1456,6 +1534,49 @@ class FindGuardTest(unittest.TestCase):
 
 
 
+class OriginalChannelTest(unittest.TestCase):
+    """`send` to the original Homebrew Channel: Wiiload only, and any other
+    request is dropped with a reset."""
+
+    def test_plain_asks_nothing(self):
+        self.assertEqual(self.send("--plain"), [b"HAXX"])
+
+    def test_send_asks_once_then_uploads(self):
+        self.assertEqual(self.send(), [b"HBCV", b"HAXX"])
+
+    def send(self, *flags):
+        server = socket.create_server((WII, 0))
+        self.addCleanup(server.close)
+        magics, upload = [], bytearray()
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    header = hbc.recv_exact(conn, 16)
+                    magics.append(header[:4])
+                    if header[:4] == b"HAXX":
+                        while chunk := conn.recv(4096):
+                            upload.extend(chunk)
+                        return
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                    struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = pathlib.Path(tmp) / "boot.dol"
+            app.write_bytes(b"app" * 1000)
+            with mock.patch.object(hbc, "PORT", server.getsockname()[1]):
+                hbc.main(["--wii", WII, "send", *flags, str(app), "x"])
+        thread.join(10)
+        self.assertEqual(zlib.decompressobj().decompress(bytes(upload)), b"app" * 1000)
+        return magics
+
+
 class NetHangTest(unittest.TestCase):
     def test_net_hang_sends_hbcr(self):
         # One 16-byte header: HBCR, then 'r' or 'w' (devnet.c).
@@ -1469,6 +1590,7 @@ class NetHangTest(unittest.TestCase):
         with mock.patch.object(hbc, "request") as req, self.assertRaises(SystemExit):
             hbc.set_net_hang("wii", "restart")
         req.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

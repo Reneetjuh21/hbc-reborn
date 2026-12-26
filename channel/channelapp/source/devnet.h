@@ -11,14 +11,16 @@
 // 5 the name of the next Wiiload upload, for the play log (HBCA), 6 HBCA's
 // flags and each upload's result (HBCS "upload"), 7 the file op R (rename
 // and move), 8 the file op A and every FAT attribute in a listing, 9 the
-// tree and pattern delete (file op E).
-#define DEVNET_PROTO 9
+// tree and pattern delete (file op E), 10 HBCS "features":
+// kept connections, HBCW and transfers from an offset.
+#define DEVNET_PROTO 10
 // Transfers run above the UI thread (64) and the loader's usual 48.
 #define DEVNET_THREAD_PRIO 80
 
 // Handles a developer request whose 16-byte header is hdr. Returns false
-// when the header is not a developer request.
-bool devnet_handle(s32 s, const u8 *hdr, u32 client_ip);
+// when the header is not a developer request. *keep: the client may send
+// another file request on s (devkeep.h).
+bool devnet_handle(s32 s, const u8 *hdr, u32 client_ip, bool *keep);
 
 // Takes the crash report an agent-enabled app left and the kept log target
 // from MEM2. Call first in main(), before allocations can reach them.

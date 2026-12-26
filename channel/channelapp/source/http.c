@@ -1,506 +1,303 @@
-#include <malloc.h>
-#include <string.h>
+// HTTP GET: see http.h.
+
+#include <errno.h>
 #include <stdio.h>
-#include <unistd.h>
-#include <sys/errno.h>
-
-#include <ogcsys.h>
-#include <network.h>
-#include <ogc/machine/processor.h>
-#include <ogc/lwp_watchdog.h>
-#include <ogc/cond.h>
-
-#include "../config.h"
-
-#ifdef ENABLE_UPDATES
-
-#include "tcp.h"
-#include "panic.h"
+#include <string.h>
+#include <strings.h>
 
 #include "http.h"
 
-static char * tcp_readln (s32 s, u16 max_length, s64 start_time, u16 timeout) {
-	char *buf;
-	u16 c;
-	s32 res;
-	char *ret;
+#define LINE_MAX_LEN 1024
+#define HEADERS_MAX 64
+#define INTERIM_MAX 4      // "100 Continue" and the like before the answer
 
-	buf = (char *) pmalloc (max_length);
-
-	c = 0;
-	ret = NULL;
-	while (true) {
-		if (ticks_to_millisecs (diff_ticks (start_time, gettime ())) > timeout)
-			break;
-
-		res = net_read (s, &buf[c], 1);
-
-		if ((res == 0) || (res == -EAGAIN)) {
-			usleep (20 * 1000);
-
-			continue;
-		}
-
-		if (res < 0) {
-			gprintf ("tcp_readln failed: %d\n", res);
-
-			break;
-		}
-
-		if ((c > 0) && (buf[c - 1] == '\r') && (buf[c] == '\n')) {
-			if (c == 1) {
-				ret = pstrdup ("");
-
-				break;
-			}
-
-			ret = strndup (buf, c - 1);
-
-			break;
-		}
-
-		c++;
-
-		if (c == max_length)
-			break;
-	}
-
-	free (buf);
-	return ret;
+void http_close(http_conn *c) {
+	if (c->open)
+		c->io->close(c->io->ctx);
+	c->open = false;
+	c->at = c->len = 0;
 }
 
-extern u32 ms_id;
-extern u32 ng_id;
+// More bytes in buf: 1, 0 at the end of the connection, or -errno.
+static int fill(http_conn *c) {
+	int n;
 
-typedef enum {
-	HTTPCMD_IDLE = 0,
-	HTTPCMD_EXIT,
-	HTTPCMD_FETCH
-} http_cmd;
+	if (c->at < c->len)
+		return 1;
+	c->at = c->len = 0;
+	n = c->io->read(c->io->ctx, c->buf, sizeof(c->buf));
+	if (n <= 0)
+		return n;
+	c->len = n;
+	return 1;
+}
+
+// One line without its end. Its length, or -errno; a line that does not fit
+// is no HTTP server's.
+static int read_line(http_conn *c, char *line) {
+	int n = 0, r;
+
+	while ((r = fill(c)) > 0) {
+		char ch = c->buf[c->at++];
+
+		if (ch == '\n') {
+			if (n && line[n - 1] == '\r')
+				--n;
+			line[n] = 0;
+			return n;
+		}
+		if (!ch || n == LINE_MAX_LEN - 1)
+			return -EPROTO;
+		line[n++] = ch;
+	}
+	return r ? r : -ECONNRESET;
+}
+
+// Decimal or hex digits, then only spaces or, for a chunk's size, a ';'.
+static int parse_u32(const char *s, int base, uint32_t *out) {
+	uint64_t v = 0;
+	int digits = 0;
+
+	while (*s == ' ' || *s == '\t')
+		++s;
+	for (;; ++s, ++digits) {
+		int d = *s >= '0' && *s <= '9' ? *s - '0' :
+				base == 16 && *s >= 'a' && *s <= 'f' ? *s - 'a' + 10 :
+				base == 16 && *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+
+		if (d < 0)
+			break;
+		v = v * base + d;
+		if (v > UINT32_MAX)
+			return -EFBIG;
+	}
+	if (!digits)
+		return -EPROTO;
+	while (*s == ' ' || *s == '\t')
+		++s;
+	if (*s && !(base == 16 && *s == ';'))
+		return -EPROTO;
+	*out = v;
+	return 0;
+}
 
 typedef struct {
-	bool running;
-	bool done;
+	int status;
+	bool chunked, has_length, keep;
+	uint32_t length;
+} head;
 
-	http_cmd cmd;
-	char *host;
-	u16 port;
-	char *path;
-	u32 max_size;
+static const char *value_of(const char *line, const char *name) {
+	size_t n = strlen(name);
 
-	u16 sysmenu_version;
-	char *region;
-	char *area;
-
-	mutex_t mutex;
-	mutex_t cmutex;
-	cond_t cond;
-	http_state state;
-	http_res res;
-	u32 http_status;
-	u32 content_length;
-	u32 progress;
-	u8 *data;
-} http_arg;
-
-static lwp_t http_thread;
-static u8 http_stack[HTTP_THREAD_STACKSIZE] ATTRIBUTE_ALIGN (32);
-
-static http_arg ta_http;
-
-static u16 get_tmd_version(u64 title) {
-	STACK_ALIGN(u8, tmdbuf, 1024, 32);
-	u32 tmd_view_size = 0;
-	s32 res;
-
-	res = ES_GetTMDViewSize(title, &tmd_view_size);
-	if (res < 0)
-		return 0;
-
-	if (tmd_view_size > 1024)
-		return 0;
-
-	res = ES_GetTMDView(title, tmdbuf, tmd_view_size);
-	if (res < 0)
-		return 0;
-
-	return (tmdbuf[88] << 8) | tmdbuf[89];
+	if (strncasecmp(line, name, n) || line[n] != ':')
+		return NULL;
+	for (line += n + 1; *line == ' ' || *line == '\t'; ++line)
+		;
+	return line;
 }
 
-static bool http_split_url (char **host, char **path, const char *url) {
-	const char *p;
-	char *c;
+static int read_head(http_conn *c, head *h, bool *answered) {
+	char line[LINE_MAX_LEN];
+	const char *v;
+	int r, i;
 
-	if (strncasecmp (url, "http://", 7))
-		return false;
+	memset(h, 0, sizeof(*h));
+	r = fill(c);
+	if (r <= 0)
+		return r ? r : -ECONNRESET;
+	*answered = true;
+	r = read_line(c, line);
+	if (r < 0)
+		return r;
+	if (strncmp(line, "HTTP/1.", 7) || (line[7] != '0' && line[7] != '1') || line[8] != ' ')
+		return -EPROTO;
+	h->keep = line[7] == '1';
+	for (i = 9; i < 12; ++i) {
+		if (line[i] < '0' || line[i] > '9')
+			return -EPROTO;
+		h->status = h->status * 10 + line[i] - '0';
+	}
+	if (h->status < 100)
+		return -EPROTO;
+	for (i = 0; i < HEADERS_MAX; ++i) {
+		r = read_line(c, line);
+		if (r <= 0)
+			return r;
+		if ((v = value_of(line, "Content-Length"))) {
+			uint32_t length;
 
-	p = url + 7;
-	c = strchr (p, '/');
-
-	if (!c)
-		return false;
-
-	*host = strndup (p, c - p);
-	*path = pstrdup (c);
-
-	return true;
+			r = parse_u32(v, 10, &length);
+			if (r)
+				return r;
+			if (h->has_length && h->length != length)
+				return -EPROTO;
+			h->has_length = true;
+			h->length = length;
+		} else if ((v = value_of(line, "Transfer-Encoding"))) {
+			if (strcasecmp(v, "chunked"))
+				return -EPROTO;
+			h->chunked = true;
+		} else if ((v = value_of(line, "Content-Encoding"))) {
+			// None was asked for.
+			if (strcasecmp(v, "identity"))
+				return -EPROTO;
+		} else if ((v = value_of(line, "Connection"))) {
+			if (!strcasecmp(v, "close"))
+				h->keep = false;
+		}
+	}
+	return -EPROTO;
 }
 
-static void * http_func (void *arg) {
-	http_arg *ta = (http_arg *) arg;
-	int s;
-	char *request, *r;
-	int linecount;
-	char *line;
-	bool b;
-	s64 t;
+// size bytes to the sink.
+static int pass(http_conn *c, uint32_t size, http_sink sink, void *arg) {
+	while (size) {
+		size_t n;
+		int r = fill(c);
 
-	ta->running = true;
-	LWP_MutexLock (ta->cmutex);
-	LWP_MutexLock (ta_http.mutex);
-	ta->state = HTTPS_IDLE;
-	ta->done = true;
-	LWP_MutexUnlock (ta_http.mutex);
+		if (r <= 0)
+			return r ? r : -ECONNRESET;
+		n = c->len - c->at;
+		if (n > size)
+			n = size;
+		r = sink(arg, c->buf + c->at, n);
+		if (r)
+			return r;
+		c->at += n;
+		size -= n;
+	}
+	return 0;
+}
+
+static int read_chunks(http_conn *c, uint32_t max, http_sink sink, void *arg) {
+	char line[LINE_MAX_LEN];
+	uint32_t size, total = 0;
+	int r, i;
 
 	while (true) {
-		while (ta->cmd == HTTPCMD_IDLE)
-			LWP_CondWait(ta->cond, ta->cmutex);
-		
-		if (ta->cmd == HTTPCMD_EXIT)
+		r = read_line(c, line);
+		if (r < 0)
+			return r;
+		r = parse_u32(line, 16, &size);
+		if (r)
+			return r;
+		if (!size)
 			break;
-
-		ta->cmd = HTTPCMD_IDLE;
-
-		s = tcp_connect (ta->host, ta->port);
-
-		LWP_MutexLock (ta_http.mutex);
-		if (s < 0) {
-			ta->state = HTTPS_IDLE;
-			ta->done = true;
-			ta->res = HTTPR_ERR_CONNECT;
-			LWP_MutexUnlock (ta_http.mutex);
-			continue;
-		}
-
-		ta->state = HTTPS_REQUESTING;
-		LWP_MutexUnlock (ta_http.mutex);
-
-		request = (char *) pmalloc (2048);
-		r = request;
-		r += sprintf (r, "GET %s HTTP/1.1\r\n", ta->path);
-		r += sprintf (r, "Host: %s\r\n", ta->host);
-		r += sprintf (r, "Cache-Control: no-cache\r\n");
-		r += sprintf (r, "User-Agent: TheHomebrewChannel/%s Wii/%08lx"
-						" (%u; %u; %s-%s)\r\n", CHANNEL_VERSION_STR,
-						ng_id, ms_id, ta->sysmenu_version, ta->region,
-						ta->area);
-
-		strcat (r, "\r\n");
-
-		b = tcp_write (s, (u8 *) request, strlen (request), NULL, NULL);
-
-		free (request);
-
-		if (!b) {
-			LWP_MutexLock (ta_http.mutex);
-			ta->state = HTTPS_IDLE;
-			ta->done = true;
-			ta->res = HTTPR_ERR_REQUEST;
-			LWP_MutexUnlock (ta_http.mutex);
-			net_close (s);
-			continue;
-		}
-
-		linecount = 0;
-		t = gettime ();
-		while (true) {
-			line = tcp_readln (s, 0xff, t, HTTP_TIMEOUT);
-			if (!line) {
-				LWP_MutexLock (ta_http.mutex);
-				ta->http_status = 404;
-				ta->res = HTTPR_ERR_REQUEST;
-				break;
-			}
-
-			if (strlen (line) < 1) {
-				free (line);
-				LWP_MutexLock (ta_http.mutex);
-				break;
-			}
-
-			sscanf (line, "HTTP/1.%*u %u", &ta->http_status);
-			sscanf (line, "Content-Length: %u", &ta->content_length);
-
-			free (line);
-
-			linecount++;
-			if (linecount == 32) {
-				LWP_MutexLock (ta_http.mutex);
-				ta->http_status = 404;
-				ta->res = HTTPR_ERR_REQUEST;
-				break;
-			}
-		}
-
-		if (ta->content_length < 1)
-			ta->http_status = 404;
-
-		if (ta->http_status != 200) {
-			ta->res = HTTPR_ERR_STATUS;
-			ta->state = HTTPS_IDLE;
-			ta->done = true;
-			LWP_MutexUnlock (ta_http.mutex);
-			net_close (s);
-
-			continue;
-		}
-
-		if (ta->content_length > ta->max_size) {
-			ta->res = HTTPR_ERR_TOOBIG;
-			ta->state = HTTPS_IDLE;
-			ta->done = true;
-			LWP_MutexUnlock (ta_http.mutex);
-			net_close (s);
-
-			continue;
-		}
-
-		ta->state = HTTPS_RECEIVING;
-
-		// safety, for char[] parsing
-		ta->data = (u8 *) pmalloc (ta->content_length + 1);
-		LWP_MutexUnlock (ta_http.mutex);
-
-		b = tcp_read (s, ta->data, ta->content_length, &ta->mutex,
-						&ta->progress);
-
-		if (!b) {
-			LWP_MutexLock (ta_http.mutex);
-			free (ta->data);
-			ta->data = NULL;
-			ta->res = HTTPR_ERR_RECEIVE;
-			ta->state = HTTPS_IDLE;
-			ta->done = true;
-			LWP_MutexUnlock (ta_http.mutex);
-			net_close (s);
-
-			continue;
-		}
-
-		gprintf("done with download\n");
-
-		LWP_MutexLock (ta_http.mutex);
-		ta->data[ta->content_length] = 0;
-		ta->res = HTTPR_OK;
-		ta->state = HTTPS_IDLE;
-		ta->done = true;
-		LWP_MutexUnlock (ta_http.mutex);
-
-		net_close (s);
+		if (size > max - total)
+			return -EFBIG;
+		total += size;
+		r = pass(c, size, sink, arg);
+		if (r)
+			return r;
+		r = read_line(c, line);
+		if (r)
+			return r < 0 ? r : -EPROTO;
 	}
-
-	LWP_MutexUnlock (ta->cmutex);
-
-	gprintf("http thread done\n");
-
-	ta->running = false;
-
-	return NULL;
+	for (i = 0; i < HEADERS_MAX; ++i) {   // trailers
+		r = read_line(c, line);
+		if (r <= 0)
+			return r;
+	}
+	return -EPROTO;
 }
 
-void http_init (void) {
-	s32 res;
+static int read_to_close(http_conn *c, uint32_t max, http_sink sink, void *arg) {
+	uint32_t total = 0;
+	int r;
 
-	gprintf ("starting http thread\n");
+	while ((r = fill(c)) > 0) {
+		size_t n = c->len - c->at;
 
-	memset (&ta_http, 0, sizeof (http_arg));
-
-	ta_http.sysmenu_version = get_tmd_version(0x0000000100000002ll);
-
-	switch (CONF_GetRegion()) {
-	case CONF_REGION_JP:
-		ta_http.region = pstrdup("JP");
-		break;
-	case CONF_REGION_US:
-		ta_http.region = pstrdup("US");
-		break;
-	case CONF_REGION_EU:
-		ta_http.region = pstrdup("EU");
-		break;
-	case CONF_REGION_KR:
-		ta_http.region = pstrdup("KR");
-		break;
-	case CONF_REGION_CN:
-		ta_http.region = pstrdup("CN");
-		break;
-	default:
-		ta_http.region = pstrdup("UNK");
-		break;
+		if (n > max - total)
+			return -EFBIG;
+		total += n;
+		r = sink(arg, c->buf + c->at, n);
+		if (r)
+			return r;
+		c->at = c->len;
 	}
-
-	switch (CONF_GetArea()) {
-	case CONF_AREA_JPN:
-		ta_http.area = pstrdup("JPN");
-		break;
-	case CONF_AREA_USA:
-		ta_http.area = pstrdup("USA");
-		break;
-	case CONF_AREA_EUR:
-		ta_http.area = pstrdup("EUR");
-		break;
-	case CONF_AREA_AUS:
-		ta_http.area = pstrdup("AUS");
-		break;
-	case CONF_AREA_BRA:
-		ta_http.area = pstrdup("BRA");
-		break;
-	case CONF_AREA_TWN:
-		ta_http.area = pstrdup("TWN");
-		break;
-	case CONF_AREA_ROC:
-		ta_http.area = pstrdup("ROC");
-		break;
-	case CONF_AREA_KOR:
-		ta_http.area = pstrdup("KOR");
-		break;
-	case CONF_AREA_HKG:
-		ta_http.area = pstrdup("HKG");
-		break;
-	case CONF_AREA_ASI:
-		ta_http.area = pstrdup("ASI");
-		break;
-	case CONF_AREA_LTN:
-		ta_http.area = pstrdup("LTN");
-		break;
-	case CONF_AREA_SAF:
-		ta_http.area = pstrdup("SAF");
-		break;
-	case CONF_AREA_CHN:
-		ta_http.area = pstrdup("CHN");
-		break;
-	default:
-		ta_http.area = pstrdup("UNK");
-		break;
-	}
-
-	res = LWP_MutexInit (&ta_http.mutex, false);
-
-	if (res) {
-		gprintf ("error creating mutex: %d\n", res);
-		return;
-	}
-
-	res = LWP_MutexInit (&ta_http.cmutex, false);
-
-	if (res) {
-		gprintf ("error creating cmutex: %d\n", res);
-		return;
-	}
-
-	res = LWP_CondInit (&ta_http.cond);
-
-	if (res) {
-		gprintf ("error creating cond: %d\n", res);
-		return;
-	}
-
-	memset (&http_stack, 0, HTTP_THREAD_STACKSIZE);
-	res = LWP_CreateThread (&http_thread, http_func, &ta_http, http_stack,
-							HTTP_THREAD_STACKSIZE, HTTP_THREAD_PRIO);
-
-	gprintf("created http thread\n");
-
-	if (res) {
-		gprintf ("error creating thread: %d\n", res);
-	}
+	return r;
 }
 
-void http_deinit (void) {
-	int i;
+// answered: a byte of the answer came, so it is not asked again.
+static int get_once(http_conn *c, const char *path, uint32_t max, http_begin begin,
+		http_sink sink, void *arg, bool *answered) {
+	char request[512], port[8] = "";
+	head h;
+	int r, i;
 
-	if (ta_http.running) {
-		gprintf ("stopping http thread\n");
-
-		for (i = 0; i < 25; ++i) {
-			if (LWP_MutexTryLock (ta_http.cmutex) == 0) {
-				break;
-			}
-			usleep (20 * 1000);
-		}
-		if (i < 25) {
-			gprintf ("sending http entry thread the exit cmd\n");
-			ta_http.cmd = HTTPCMD_EXIT;
-			LWP_SetThreadPriority (http_thread, LWP_PRIO_HIGHEST);
-			LWP_CondBroadcast (ta_http.cond);
-			LWP_MutexUnlock (ta_http.cmutex);
-			LWP_JoinThread(http_thread, NULL);
-			LWP_CondDestroy (ta_http.cond);
-			LWP_MutexDestroy (ta_http.cmutex);
-			LWP_MutexDestroy (ta_http.mutex);
-			free(ta_http.region);
-			free(ta_http.area);
-			return;
-		}
-		gprintf("http thread didn't shutdown gracefully!\n");
+	if (!c->open) {
+		c->at = c->len = 0;
+		r = c->io->connect(c->io->ctx, c->host, c->port);
+		if (r)
+			return r;
+		c->open = true;
 	}
-
-	return;
-}
-
-bool http_ready (void) {
-	return ta_http.running && ta_http.done;
-}
-
-bool http_request (const char *url, u32 max_size) {
-	if (!http_ready () || !http_split_url (&ta_http.host, &ta_http.path, url))
-		return false;
-
-	LWP_MutexLock (ta_http.cmutex);
-	ta_http.done = false;
-	ta_http.cmd = HTTPCMD_FETCH;
-	ta_http.port = 80;
-	ta_http.max_size = max_size;
-
-	LWP_CondBroadcast (ta_http.cond);
-	LWP_MutexUnlock (ta_http.cmutex);
-
-	return true;
-}
-
-bool http_get_state (http_state *state, u32 *content_length, u32 *progress) {
-	if (!ta_http.running)
-		return false;
-
-	LWP_MutexLock (ta_http.mutex);
-	*state = ta_http.state;
-	*content_length = ta_http.content_length;
-	*progress = ta_http.progress;
-	LWP_MutexUnlock (ta_http.mutex);
-
-	return true;
-}
-
-bool http_get_result (http_res *res, u32 *http_status, u8 **content,
-						u32 *length) {
-	if (!http_ready())
-		return false;
-
-	*res = ta_http.res;
-	*http_status = ta_http.http_status;
-	if (ta_http.res == HTTPR_OK) {
-		*content = ta_http.data;
-		*length = ta_http.content_length;
-	} else {
-		*content = NULL;
-		*length = 0;
+	if (c->port != 80)
+		snprintf(port, sizeof(port), ":%u", (unsigned) c->port);
+	r = snprintf(request, sizeof(request), "GET %s HTTP/1.1\r\nHost: %s%s\r\n"
+			"User-Agent: Homebrew Channel (Open Shop Channel client)\r\n"
+			"Accept-Encoding: identity\r\n\r\n", path, c->host, port);
+	if (r >= (int) sizeof(request))
+		return -ENAMETOOLONG;
+	r = c->io->write(c->io->ctx, (const uint8_t *) request, r);
+	if (r)
+		return r;
+	for (i = 0; ; ++i) {
+		r = read_head(c, &h, answered);
+		if (r)
+			return r;
+		if (h.status >= 200)
+			break;
+		if (i == INTERIM_MAX || h.status == 101)
+			return -EPROTO;
 	}
-
-	free (ta_http.host);
-	ta_http.host = NULL;
-	free (ta_http.path);
-	ta_http.path = NULL;
-
-	return true;
+	if (h.status != 200) {
+		// Its body is not wanted: the connection goes with it.
+		http_close(c);
+		return h.status;
+	}
+	if (h.chunked)
+		h.has_length = false;
+	if (h.has_length && h.length > max)
+		return -EFBIG;
+	if (begin) {
+		r = begin(arg, h.has_length ? h.length : 0);
+		if (r)
+			return r;
+	}
+	if (h.chunked)
+		r = read_chunks(c, max, sink, arg);
+	else if (h.has_length)
+		r = pass(c, h.length, sink, arg);
+	else {
+		r = read_to_close(c, max, sink, arg);
+		h.keep = false;
+	}
+	if (!r && !h.keep)
+		http_close(c);
+	return r;
 }
 
-#endif
+int http_get(http_conn *c, const char *path, uint32_t max, http_begin begin, http_sink sink,
+		void *arg) {
+	const char *p;
+	bool reused = c->open, answered = false;
+	int r;
+
+	for (p = path; *p; ++p)
+		if ((unsigned char) *p <= ' ' || (unsigned char) *p >= 0x7f)
+			return -EINVAL;
+	if (path[0] != '/')
+		return -EINVAL;
+	r = get_once(c, path, max, begin, sink, arg, &answered);
+	// A server drops a connection that was idle: once more on a new one.
+	if (r < 0 && reused && !answered && r != -ECANCELED && r != -ENAMETOOLONG) {
+		http_close(c);
+		r = get_once(c, path, max, begin, sink, arg, &answered);
+	}
+	if (r)
+		http_close(c);
+	return r;
+}

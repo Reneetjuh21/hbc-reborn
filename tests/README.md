@@ -28,15 +28,21 @@ test's own docstring: edit the docstring, then run the script.
 | [`test_bootlog.py`](host/test_bootlog.py) | Build HBC's start-up call log (channel/channelapp/source/bootlog.c) on the host and run tests/host/bootlog_host/test.c against it: a poll repeated before the first frame takes one row with a repeat count, the calls kept from before the first frame leave room for later ones, a thread id reused by a new thread names each call by the thread that made it, and the status JSON ends whole. |
 | [`test_browser_nav.py`](host/test_browser_nav.py) | Page boundaries and held-key timing for the app picker. |
 | [`test_cdblog.py`](host/test_cdblog.py) | HBC's Message Board play log writer, sdk/mboard's mboard_play_vff() (HBC builds it into playtime.c since 1.10.9), against the reference the Wii Menu accepted in Dolphin (tools/msgboard/cdb_log.py): the same sessions, on the same image, must give the same bytes. |
+| [`test_changeq.py`](host/test_changeq.py) | The changed apps the menu still has to reload: no limit, each folder once, oldest first. |
 | [`test_check_secrets.py`](host/test_check_secrets.py) | tools/check_secrets.py and the pre-push hook: keys, key-looking names, private key headers, tokens and local key bytes are caught in any pushed commit, the allow list and clean pushes pass, and the repository itself is clean. |
 | [`test_devfile_rm.py`](host/test_devfile_rm.py) | Compile the pattern matcher and protected-path check of HBCF op E. |
+| [`test_devkeep.py`](host/test_devkeep.py) | Run devkeep.c (a connection kept for more file requests) over real sockets. |
+| [`test_devstream.py`](host/test_devstream.py) | The Wii's framed transfers (devstream.c) on the host over a real socket: from an offset, cut off, and damaged. |
 | [`test_discover.py`](host/test_discover.py) | Compile discover_is_query (channel/channelapp/source/discover.h) on the host: HBC and the agent answer only a 16-byte HBCU query with byte 4 zero, and never a datagram from port 4299, which is another console's reply. |
 | [`test_dolphin_profile.py`](host/test_dolphin_profile.py) | The Dolphin runs' profile cleanup (tests/dolphin/dolphin_smoke.py), without Dolphin: each run's profile (a NAND copy, about 500 MB) goes when the script ends, pass or fail, unless HBC_KEEP_PROFILE=1; profiles left by killed runs go once they are a day old. |
 | [`test_hbc_find.py`](host/test_hbc_find.py) | hbc.py find and the HBCU discovery query, against fake Wiis on localhost. |
+| [`test_hbc_keep.py`](host/test_hbc_keep.py) | hbc.py against protocol 10: one connection for many file requests, HBCW in place of status polls, and transfers that continue. |
 | [`test_hbc_tool.py`](host/test_hbc_tool.py) | Check tools/hbc.py against a fake HBC that follows docs/devnet.md. |
+| [`test_http.py`](host/test_http.py) | The shop's HTTP GET: lengths, chunks, kept connections, and answers that are cut off, too big or not HTTP. |
 | [`test_keyboard.py`](host/test_keyboard.py) | Build channel/channelapp/source/keyboard.c on the host against a fake USB (tests/host/keyboard_host) and run its checks: a rollover report keeps the keys held and is not replayed, a keyboard whose open failed is tried again, a device that is not a keyboard is opened once, an unplugged device's ID is forgotten, a read IOS never gave back after shutdown is reported, and a shutdown during a device's set-up leaves no slot filled and no handle open. |
 | [`test_keymap.py`](host/test_keymap.py) | Build channel/channelapp/source/keymap.c on the host and check how a USB keyboard's keys (by HID usage code) read as a Wii Remote's buttons: each key of the table in keymap.h gives its button alone, a chord gives the union, and every other key gives nothing. |
 | [`test_line_endings.py`](host/test_line_endings.py) | Line endings: text is LF in the repository and in the checkout, on every platform (.gitattributes, whatever core.autocrlf says). |
+| [`test_loader_reloc.py`](host/test_loader_reloc.py) | HBC's DOL and ELF loader (loader_reloc.c) on the host: what it loads and starts, and the damaged files it refuses. |
 | [`test_log_collector.py`](host/test_log_collector.py) | agent_checks.LogCollector.wait_for: after mark(), an earlier app's log line must not answer a wait for the app sent next (wii_agent sends one app after another, each printing the same "running" lines). |
 | [`test_mboard.py`](host/test_mboard.py) | The Message Board library (sdk/mboard) on PC images. |
 | [`test_memory_layout.py`](host/test_memory_layout.py) | Where the built channel keeps what the hardware reads (needs the ELF from `make -C channel` and devkitPPC's nm; skipped without them). |
@@ -45,23 +51,30 @@ test's own docstring: edit the docstring, then run the script.
 | [`test_miidraw.py`](host/test_miidraw.py) | sdk/mii's drawing (miidraw.c) on the PC, through tests/host/miidraw_host: |
 | [`test_miifx.py`](host/test_miifx.py) | sdk/mii's effects (miifx.c) on the PC, through tests/host/miifx_host: |
 | [`test_netinit.py`](host/test_netinit.py) | Run the actual network wait against a busy/failed IOS and timed requests. |
+| [`test_netlog.py`](host/test_netlog.py) | The network's failed starts on the card: what a line says, and how sd:/hbc/netlog.txt grows and starts over. |
 | [`test_netrecovery.py`](host/test_netrecovery.py) | Exercise cleanup supervision independently of the wedged worker mutex. |
 | [`test_overlay_ui.py`](host/test_overlay_ui.py) | Build tests/host/overlay_preview/preview.c with the host compiler and check that the overlay's scripted walk through every menu reaches each page and closes. |
 | [`test_panic_host.py`](host/test_panic_host.py) | Build tests/host/panic_host/test.c on the host: the crash screen's plain logic (channel/channelapp/source/panic_core.h: where a stack walk may read, the backtrace, the cause text, the crash block `hbc.py crash` reads) and the stub's IPC wait (channel/channelapp/stub/ipc_wait.h: a limit, late replies taken). |
 | [`test_pywii.py`](host/test_pywii.py) | Python 3 checks for PyWii that need no Wii keys. |
 | [`test_replug_checks.py`](host/test_replug_checks.py) | Host checks of the replug tests' own logic (tests/lib/replug_checks.py, tests/wii/wii_replug.py): what counts as a device being gone or present, and that the attended Wii test runs only as a bench job and never on a production Wii. |
+| [`test_shopkeys.py`](host/test_shopkeys.py) | The shop's on-screen keyboard: every key can be reached with the D-pad, and what each does to the text. |
+| [`test_shoplist.py`](host/test_shoplist.py) | The shop's app list from its JSON: what is read, sorted and found, and lists that are cut off, damaged or hostile. |
+| [`test_shopversion.py`](host/test_shopversion.py) | The shop's updates: which of two version texts is newer, and MD5 against Python's. |
 | [`test_sideways_remote.py`](host/test_sideways_remote.py) | The agent's Sideways remote (sdk/hbc_agent/sideways.h) on synthetic accelerometer reports: when a remote counts as sideways, and its D-pad turned. |
 | [`test_slotled.py`](host/test_slotled.py) | The slot light library (sdk/slotled) on a PC: brightness, the effect builders and the step engine, and the SYSCONF patcher. |
 | [`test_stationery.py`](host/test_stationery.py) | tools/msgboard/stationery.py: the board data that gives a Message Board letter its own stationery, icon and sound (docs/mboard/storage.md). |
 | [`test_tests_index.py`](host/test_tests_index.py) | tests/README.md lists every test as its docstring says (tests/lib/make_index.py). |
+| [`test_tex.py`](host/test_tex.py) | App icons and theme pictures (tex.c) on the host: every PNG colour type reads right, a damaged file is refused, and nothing is read past its end. |
 | [`test_transfer_arc.py`](host/test_transfer_arc.py) | Exercise the transfer line's progress circle renderer with the host C compiler. |
 | [`test_transfer_name.py`](host/test_transfer_name.py) | Compile the transfer label selector used by HBC and the in-app agent. |
 | [`test_usbguard.py`](host/test_usbguard.py) | The stuck-USB guard (sdk/usbguard) on a PC: the phases and their timing, a retry after a replug, the free path and the no-AHBPROT path. |
 | [`test_way_out.py`](host/test_way_out.py) | Build sdk/hbc_agent/way_out.c on the host and run it against a model of the Wii's IPC registers (tests/host/way_out_host/test.c), after Dolphin's WiiIPC: a healthy IOS leaves through the reload stub (late replies drained first); a close that never replies launches HBC through ES (the stub's title, then OHBC, then LULZ); a launch that does not go ahead resets the Wii through STM while IOS still acks, then through HW_RESETS with AHBPROT open (never on a vWii); an IOS that acks nothing resets through HW_RESETS; and with a reset in the last 10 minutes, or nothing working, it falls back on the stub. |
+| [`test_wc24.py`](host/test_wc24.py) | The WiiConnect24 library (sdk/wc24) on the host: nwc24msg.cfg read and checked, the service named, and the account's secrets left out. |
 | [`test_wii_checks.py`](host/test_wii_checks.py) | tests/lib/wii_checks.py: ensure_hbc skips the send for the running build, send_app survives a send that times out, production Wiis are refused. |
 | [`test_wiispk.py`](host/test_wiispk.py) | Build sdk/wiispk on the host and check its WAV reader, resampler and ADPCM encoder: a 44.1 kHz stereo WAV with a 1 kHz tone and a 4.6 kHz tone (which would fold onto 1.4 kHz at 6 kHz without the low-pass) must come out as 6 kHz mono with the 1 kHz tone kept, the 4.6 kHz one gone, and the encoder at least as good as libogc's. |
 | [`test_wiki.py`](host/test_wiki.py) | tools/wiki.py: every published doc exists, every link on every page works on the wiki (a page of its own, or a GitHub URL), and the sidebar lists every page. |
 | [`test_workstation_paths.py`](host/test_workstation_paths.py) | No paths of one workstation: no tracked text file names a project, tool or home folder of one PC (C:/projects/..., /c/tools/..., /mnt/c/..., a C:/Python3xx), so the project works on anyone's workstation. |
+| [`test_zipapp.py`](host/test_zipapp.py) | An app sent as a ZIP (zipapp.c, unzip.c) on the host: what is refused, and that a damaged ZIP, a full card or a power cut at any file operation leaves the installed app whole, old or new. |
 | [`usbguard_host/`](host/usbguard_host/) | sdk/usbguard on a PC (tests/host/test_usbguard.py drives it): fake EHCI registers, fake calls that block, fail or return late, and scripted pulls, replugs and frees from on_wait. |
 | [`way_out_host/`](host/way_out_host/) | sdk/hbc_agent/way_out.c on a PC, against a model of the Wii's IPC registers and of IOS answering, or not: each scenario checks which way out the agent takes and what it notes. |
 | [`wiipax_section_bounds.c`](host/wiipax_section_bounds.c) | define main wiipax_tool_main include "../wiipax/client/main.c" undef main |
@@ -85,9 +98,11 @@ test's own docstring: edit the docstring, then run the script.
 | [`dolphin_ogc_crash.py`](dolphin/dolphin_ogc_crash.py) | Crash an agent app in Dolphin, and check the agent recorded it and handed the crash on to libogc's crash screen. |
 | [`dolphin_options_edges.py`](dolphin/dolphin_options_edges.py) | Options > Grid edges in Dolphin (PR 7): the retail WAD in a throwaway NAND. |
 | [`dolphin_replug.py`](dolphin/dolphin_replug.py) | Unplug and replug the emulated SD card while HBC runs, in Dolphin. |
+| [`dolphin_shop.py`](dolphin/dolphin_shop.py) | The shop, from its tile to an installed app, against a shop server on this PC. |
 | [`dolphin_slotled.py`](dolphin/dolphin_slotled.py) | tests/apps/slotled_app's `check` in Dolphin: sdk/slotled's timer, its GPIO writes and its SYSCONF read run without a fault, and the report says what a Wii's would (tests/wii/wii_slotled.py checks it the same way). |
 | [`dolphin_smoke.py`](dolphin/dolphin_smoke.py) | Boot the channel DOL in an isolated Dolphin profile and check it over TCP. |
 | [`dolphin_transfer_progress.py`](dolphin/dolphin_transfer_progress.py) | HBC's transfer line in Dolphin, with Options > Progress set to Circle: the retail WAD in a throwaway NAND and an emulated SD card. |
+| [`dolphin_transfers.py`](dolphin/dolphin_transfers.py) | ZIP installs and protocol 10's transfers in Dolphin, on an emulated SD card. |
 | [`dolphin_usbguard.py`](dolphin/dolphin_usbguard.py) | tests/apps/usbguard_app's `check` in Dolphin: with a healthy USB (Dolphin has no drive and nothing stuck), every sdk/usbguard wrapper answers as the plain call would. |
 | [`dolphin_way_out.py`](dolphin/dolphin_way_out.py) | The agent's way out (sdk/hbc_agent/way_out.c) in Dolphin, from the retail WAD installed in a throwaway profile, with tests/apps/agent_app's wayout mode: hbc_agent_fatal_now() with the agent's test bits, then the way HBC reports and the kept log's steps. |
 | [`dolphin_wpad_queue.py`](dolphin/dolphin_wpad_queue.py) | Check that every Wii Remote slot has a command queue, in Dolphin. |

@@ -50,6 +50,7 @@ static const char *caption_edge_page;
 static const char *caption_progress_percent;
 static const char *caption_progress_circle;
 static const char *caption_badges;
+static const char *caption_look, *caption_look_shop, *caption_look_start;
 static const char *caption_badge_off;
 static const char *caption_badge_on;
 
@@ -77,6 +78,9 @@ void dialogs_theme_reinit (void) {
 	caption_load = _("Load");
 	caption_back = _("Back");
 	caption_options = _("Options");
+	caption_look = _("App updates:");
+	caption_look_shop = _("In shop");
+	caption_look_start = _("At start");
 	caption_device = _("Device:");
 	// Short enough for the theme's tiny buttons, three to a row.
 	caption_device_names[0] = _("SD card");
@@ -100,6 +104,9 @@ void dialogs_theme_reinit (void) {
 	caption_badge_on = _("On");
 
 	string_about_pre =
+		"New versions, to install yourself:\n"
+		PROJECT_URL "\n\n"
+
 		"Credits\n\n"
 
 		"The Homebrew Channel was made possible by the following people:\n\n"
@@ -131,7 +138,11 @@ void dialogs_theme_reinit (void) {
 		"wiiuse - para's Wiimote library, now integrated with libogc\n"
 		"libpng - the official PNG library\n"
 		"Mini-XML - small and efficient XML parsing library\n"
-		"FreeType - the free TrueType/OpenType font renderer\n";
+		"FreeType - the free TrueType/OpenType font renderer\n\n"
+
+		"The shop is an Open Shop Channel client. Thanks to the Open Shop Channel "
+		"Team for its library and for Repository Manager, which serves it: "
+		"oscwii.org\n";
 
 	string_about_trans = _("<YourLanguageHere> translation by <YourNickNameHere>");
 
@@ -538,14 +549,18 @@ s8 show_message_timed (const view *sub_view, dialog_message_type type,
 // the two SDGecko slots on the second, in the theme's tiny buttons. Widget
 // DLG_DEV_FIRST + n is the n-th button here; dlg_devices[n] is its device
 // (appentry.c's order, which settings.xml stores).
-#define DLG_DEV_FIRST 7
+#define DLG_DEV_FIRST (3 + DLG_SETTING_ROWS)
+#define DLG_DEV_H 36          // lower than the tiny button
 // Below them, one row per setting as in the HOME overlay: its label on the
 // left, a small button for each value on the right, the value in use bright.
 // The sort buttons, DLG_SORT_FIRST + an app_sort.
 #define DLG_SORT_FIRST (DLG_DEV_FIRST + DEVICE_COUNT)
 #define DLG_SORTS 3
+// App updates, DLG_LOOK_FIRST + settings.look_updates.
+#define DLG_LOOK_FIRST (DLG_SORT_FIRST + DLG_SORTS)
+#define DLG_LOOKS 2
 // Transfer progress, DLG_PROG_FIRST + settings.progress_arc.
-#define DLG_PROG_FIRST (DLG_SORT_FIRST + DLG_SORTS)
+#define DLG_PROG_FIRST (DLG_LOOK_FIRST + DLG_LOOKS)
 #define DLG_PROGS 2
 // At the grid's edge, DLG_EDGE_FIRST + settings.edge_paging.
 #define DLG_EDGE_FIRST (DLG_PROG_FIRST + DLG_PROGS)
@@ -553,12 +568,13 @@ s8 show_message_timed (const view *sub_view, dialog_message_type type,
 // App badges, DLG_BADGE_FIRST + settings.new_badges.
 #define DLG_BADGE_FIRST (DLG_EDGE_FIRST + DLG_EDGES)
 #define DLG_BADGES 2
-#define DLG_SETTING_ROWS 4
+#define DLG_SETTING_ROWS 5
 #define DLG_OK (DLG_BADGE_FIRST + DLG_BADGES)
-// The row buttons are tiny buttons drawn at this size, this far apart: four
+// The row buttons are tiny buttons drawn at this size, this far apart: five
 // rows fit between the device buttons and Ok.
 #define DLG_SMALL_SCALE 0.6f
 #define DLG_SMALL_GAP 6
+#define DLG_ROW_GAP 4
 #define DLG_BACK (DLG_OK + 1)
 #define DLG_WIDGETS (DLG_BACK + 1)
 
@@ -569,6 +585,7 @@ static const int dlg_rows[][3] = {
 	{ DLG_DEV_FIRST, DLG_DEV_FIRST + 1, DLG_DEV_FIRST + 2 },
 	{ DLG_DEV_FIRST + 3, DLG_DEV_FIRST + 4, -1 },
 	{ DLG_SORT_FIRST, DLG_SORT_FIRST + 1, DLG_SORT_FIRST + 2 },
+	{ DLG_LOOK_FIRST, DLG_LOOK_FIRST + 1, -1 },
 	{ DLG_PROG_FIRST, DLG_PROG_FIRST + 1, -1 },
 	{ DLG_EDGE_FIRST, DLG_EDGE_FIRST + 1, -1 },
 	{ DLG_BADGE_FIRST, DLG_BADGE_FIRST + 1, -1 },
@@ -637,13 +654,18 @@ static void dlg_sort_captions(view *v, app_sort sort) {
 // What Options shows, for HBCS: a test on the bench Wii checks the focus
 // before it presses A (`hbc.py buttons`).
 static volatile bool options_open;
-static volatile int options_focus = -1, options_arc, options_paging, options_badges;
+static volatile int options_focus = -1, options_arc, options_paging, options_badges,
+		options_look;
 
 static const char *dlg_focus_name(int focus) {
 	if (focus >= DLG_DEV_FIRST && focus < DLG_DEV_FIRST + DEVICE_COUNT)
 		return "device";
 	if (focus >= DLG_SORT_FIRST && focus < DLG_SORT_FIRST + DLG_SORTS)
 		return "sort";
+	if (focus == DLG_LOOK_FIRST)
+		return "updates_shop";
+	if (focus == DLG_LOOK_FIRST + 1)
+		return "updates_start";
 	if (focus == DLG_PROG_FIRST)
 		return "percent";
 	if (focus == DLG_PROG_FIRST + 1)
@@ -667,15 +689,18 @@ int dialogs_options_json(char *buf, int size) {
 	bool open = options_open;
 
 	return snprintf(buf, size, ",\"options\":{\"open\":%s,\"focus\":\"%s\",\"choice\":\"%s\","
-					"\"edge_choice\":\"%s\",\"badge_choice\":\"%s\",\"progress\":\"%s\","
-					"\"edges\":\"%s\",\"badges\":\"%s\"}",
+					"\"edge_choice\":\"%s\",\"badge_choice\":\"%s\",\"update_choice\":\"%s\",\"updates\":\"%s\",\"progress\":\"%s\","
+					"\"edges\":\"%s\",\"badges\":\"%s\",\"layout\":\"%s\"}",
 					open ? "true" : "false", dlg_focus_name(open ? options_focus : -1),
 					open ? (options_arc ? "circle" : "percent") : "none",
 					open ? (options_paging ? "page" : "wrap") : "none",
 					open ? (options_badges ? "on" : "off") : "none",
+					open ? (options_look ? "start" : "shop") : "none",
+					settings.look_updates ? "start" : "shop",
 					settings.progress_arc ? "circle" : "percent",
 					settings.edge_paging ? "page" : "wrap",
-					settings.new_badges ? "on" : "off");
+					settings.new_badges ? "on" : "off",
+					settings.browse_mode ? "grid" : "list");
 }
 
 static void dlg_progress_captions(view *v, int arc) {
@@ -690,6 +715,12 @@ static void dlg_edge_captions(view *v, int paging) {
 	static const char **captions[DLG_EDGES] = { &caption_edge_wrap, &caption_edge_page };
 
 	dlg_choice_captions(v, DLG_EDGE_FIRST, DLG_EDGES, paging, captions);
+}
+
+static void dlg_look_captions(view *v, int look) {
+	static const char **captions[DLG_LOOKS] = { &caption_look_shop, &caption_look_start };
+
+	dlg_choice_captions(v, DLG_LOOK_FIRST, DLG_LOOKS, look, captions);
 }
 
 static void dlg_badge_captions(view *v, int badges) {
@@ -709,22 +740,26 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 	u16 dw = theme_gfx[THEME_DIALOG]->w, dh = theme_gfx[THEME_DIALOG]->h;
 	u16 tw = theme_gfx[THEME_BUTTON_TINY]->w, th = theme_gfx[THEME_BUTTON_TINY]->h;
 	u16 sw = theme_gfx[THEME_BUTTON_SMALL]->w, sh = theme_gfx[THEME_BUTTON_SMALL]->h;
-	u16 gap = (dw - 3 * tw) / 4, row2 = 64 + th + 4, bottom_y = dh - sh - 6;
+	u16 gap = (dw - 3 * tw) / 4, row2 = 64 + DLG_DEV_H + 4, bottom_y = dh - sh - 6;
 	// The setting rows: buttons right-aligned to the device rows' edge, each
 	// label in what is left of its row.
 	u16 stw = tw * DLG_SMALL_SCALE, sth = th * DLG_SMALL_SCALE;
-	u16 step = sth + DLG_SMALL_GAP, sort_y = row2 + th + 8, right = dw - gap;
+	u16 step = sth + DLG_ROW_GAP, sort_y = row2 + DLG_DEV_H + 6, right = dw - gap;
 	u16 label_w = right - 3 * stw - 2 * DLG_SMALL_GAP - 32 - 8;
 	static const int row_first[DLG_SETTING_ROWS] = {
-		DLG_SORT_FIRST, DLG_PROG_FIRST, DLG_EDGE_FIRST, DLG_BADGE_FIRST
+		DLG_SORT_FIRST, DLG_LOOK_FIRST, DLG_PROG_FIRST, DLG_EDGE_FIRST, DLG_BADGE_FIRST
 	};
-	static const int row_count[DLG_SETTING_ROWS] = { DLG_SORTS, DLG_PROGS, DLG_EDGES, DLG_BADGES };
+	static const int row_count[DLG_SETTING_ROWS] = { DLG_SORTS, DLG_LOOKS, DLG_PROGS, DLG_EDGES,
+			DLG_BADGES };
 	const char *row_label[DLG_SETTING_ROWS] = {
-		caption_sort_by, caption_progress, caption_edges, caption_badges
+		caption_sort_by, caption_look, caption_progress, caption_edges, caption_badges
 	};
+	static gfx_entity dev, dev_focus;
 	int r;
 
 	app_entry_poll_status(true);
+	gfx_resized(&dev, theme_gfx[THEME_BUTTON_TINY], tw, DLG_DEV_H);
+	gfx_resized(&dev_focus, theme_gfx[THEME_BUTTON_TINY_FOCUS], tw, DLG_DEV_H);
 
 	v = view_new (DLG_WIDGETS, sub_view, (view_width - dw) / 2,
 					44, TEX_LAYER_DIALOGS, PADS_B);
@@ -738,11 +773,12 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 					dw - 64, FA_LEFT, FA_DESCENDER, FONT_LABEL);
 
 	for (i = 0; i < 3; ++i)
-		widget_button (&v->widgets[DLG_DEV_FIRST + i], gap + i * (gap + tw), 64, 1,
-						BTN_TINY, NULL);
+		widget_picture_button (&v->widgets[DLG_DEV_FIRST + i], gap + i * (gap + tw), 64, 1,
+						&dev, &dev_focus, FONT_BUTTON, NULL);
 	for (i = 0; i < 2; ++i)
-		widget_button (&v->widgets[DLG_DEV_FIRST + 3 + i],
-						(dw - 2 * tw - gap) / 2 + i * (gap + tw), row2, 1, BTN_TINY, NULL);
+		widget_picture_button (&v->widgets[DLG_DEV_FIRST + 3 + i],
+						(dw - 2 * tw - gap) / 2 + i * (gap + tw), row2, 1, &dev, &dev_focus,
+						FONT_BUTTON, NULL);
 
 	for (r = 0; r < DLG_SETTING_ROWS; ++r) {
 		u16 y = sort_y + r * step;
@@ -774,6 +810,7 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 	ret.progress_arc = settings.progress_arc;
 	ret.edge_paging = settings.edge_paging;
 	ret.new_badges = settings.new_badges;
+	ret.look_updates = settings.look_updates;
 
 	for (i = 0; i < DEVICE_COUNT; ++i) {
 		widget_button_set_caption(&v->widgets[DLG_DEV_FIRST + i],
@@ -783,6 +820,7 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 	}
 
 	dlg_sort_captions(v, ret.sort);
+	dlg_look_captions(v, ret.look_updates);
 	dlg_progress_captions(v, ret.progress_arc);
 	dlg_edge_captions(v, ret.edge_paging);
 	dlg_badge_captions(v, ret.new_badges);
@@ -833,6 +871,10 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 					(v->focus < DLG_SORT_FIRST + DLG_SORTS)) {
 				ret.sort = (app_sort) (v->focus - DLG_SORT_FIRST);
 				dlg_sort_captions(v, ret.sort);
+			} else if ((v->focus >= DLG_LOOK_FIRST) &&
+					(v->focus < DLG_LOOK_FIRST + DLG_LOOKS)) {
+				ret.look_updates = v->focus - DLG_LOOK_FIRST;
+				dlg_look_captions(v, ret.look_updates);
 			} else if ((v->focus >= DLG_PROG_FIRST) &&
 					(v->focus < DLG_PROG_FIRST + DLG_PROGS)) {
 				ret.progress_arc = v->focus - DLG_PROG_FIRST;
@@ -857,6 +899,7 @@ dialog_options_result show_options_dialog(const view *sub_view) {
 		options_arc = ret.progress_arc;
 		options_paging = ret.edge_paging;
 		options_badges = ret.new_badges;
+		options_look = ret.look_updates;
 		options_open = true;
 	}
 	options_open = false;

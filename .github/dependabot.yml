@@ -1,0 +1,14 @@
+# A pull request to develop when an action or a Python package has a new
+# version. The toolchain (the container in ci.yml) moves by hand: see there.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly

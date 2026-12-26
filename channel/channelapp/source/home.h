@@ -3,6 +3,8 @@
 
 #include <gctypes.h>
 
+#include "wc24.h"
+
 // What the HOME overlay's user chose, for the main loop to carry out.
 typedef enum {
 	HOME_NONE,          // closed with B or HOME: back to the app list
@@ -21,5 +23,7 @@ void home_init(void);
 bool home_requested(u32 buttons_down, u32 buttons_held);
 // Shows the HOME overlay until the user closes it.
 home_action home_show(void);
+// What WiiConnect24 is set up for, as home_init() read it.
+const wc24_status *home_wc24(void);
 
 #endif

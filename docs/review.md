@@ -96,6 +96,24 @@ ideas for a networking cIOS: [research/ios-tcp.md](research/ios-tcp.md);
 reproduce with `tests/wii/wii_port_outage.py`. Next step: an elevated
 `pktmon` capture during an outage.
 
+### Apps that exit with the network open
+
+Such an app could keep the Wii off the network until a full restart; 1.16.2 closes
+the network in `hbc_netlog` and HBC itself ([history](history/1.16.md)). Open:
+- It still happened twice at a start of the next build, without such an app, and then
+  not in 13 more starts, and once more on 2026-12-27, when IOS probably
+  had no network device ([log](history/1.16.md)). If the next log says so: try whether
+  reloading IOS brings it back. Next: send from an HBC that has
+  run for half an hour or more (11 quick starts in a row were good), and try without the `/dev/net/ip/top` probe
+  (`bootlog.c`).
+- An app with `hbc_agent` and without `hbc_netlog`: `hbc_agent_stop()` does not
+  shut the network down, and what its `exit()` leaves open was not checked.
+- Any other app that leaves it open. HBC cannot undo it once it has happened.
+- Which of `net_deinit()` and `net_wc24cleanup()` matters.
+Trigger: it happens with 1.16.2 or later, or work on the agent's exit. Method:
+start the app with the network on, come back, ping, and repeat; the old code got
+stuck within three rounds of a fresh start.
+
 ### More keyboard keys
 
 The keyboard works but needs a lot more bindings to feel right (Monty,
@@ -105,9 +123,9 @@ The keyboard works but needs a lot more bindings to feel right (Monty,
 
 Carried over from the 1.1.x review and not re-checked since; some may be done.
 
-1. Add malformed ELF/DOL and XML runtime regression inputs, plus a durable
+1. Add malformed XML runtime regression inputs, plus a durable
    forced-short-write Gecko check. They should fail cleanly and keep a normal
-   DOL launch working.
+   DOL launch working. (Malformed ELF/DOL: `tests/host/test_loader_reloc.py`.)
 2. Port the auxiliary PyWii inspection and disc tools to Python 3 when they
    are needed. The documented retail WAD path already runs under Python 3.
 3. Add an isolated Dolphin smoke-test helper for the channel DOL and installed
@@ -122,6 +140,8 @@ Carried over from the 1.1.x review and not re-checked since; some may be done.
 
 | Version | Sections | Range |
 | --- | --- | --- |
+| [1.17](history/1.17.md) | 1 | 1.17.0 |
+| [1.16](history/1.16.md) | 7 | 1.16.0 to 1.16.4 |
 | [1.15](history/1.15.md) | 13 | 1.15.0 to 1.15.12 |
 | [1.14](history/1.14.md) | 17 | 1.14.0 to 1.14.31 |
 | [1.13](history/1.13.md) | 2 | 1.13.0 |

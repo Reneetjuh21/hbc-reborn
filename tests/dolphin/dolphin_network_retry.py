@@ -41,7 +41,8 @@ def main():
         # and started again: a clean boot opens it once.
         opens = count(run, NET_OPEN)
         assert opens >= 2, f"the IP device opened {opens} time(s): no failed start retried"
-        assert hbc.status(run.address)["net_starts"] == 1
+        status = hbc.status(run.address)
+        assert status["net_starts"] == 1 and status["net_fails"] == 1, status
         # Long enough for the 5 s watchdog and the 10 s countdown, had either run.
         time.sleep(20)
         assert count(run, IOS_START) == ios_starts, "IOS reloaded: HBC relaunched"

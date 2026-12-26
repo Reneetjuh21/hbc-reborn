@@ -825,6 +825,12 @@ static void pg_move(bool pointer, s32 px, s32 py, u32 down, u32 held, float w, f
 		pg.x = view_width - w / 2;
 }
 
+static bool shown = true;
+
+void avatar_show(bool show) {
+	shown = show;
+}
+
 const gfx_queue_entry *avatar_frame(bool pointer, s32 px, s32 py, u32 down, u32 held) {
 	u64 start_ticks = gettime();
 	float stretch = widescreen ? WIDESCREEN_RATIO : 1.0f;
@@ -836,7 +842,7 @@ const gfx_queue_entry *avatar_frame(bool pointer, s32 px, s32 py, u32 down, u32 
 		unload();
 		start();
 	}
-	if (state != AV_READY)
+	if (state != AV_READY || (!shown && !pg.on))
 		return NULL;
 	if (!t0) {
 		t0 = gettime();

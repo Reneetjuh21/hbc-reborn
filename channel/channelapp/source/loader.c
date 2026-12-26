@@ -19,14 +19,17 @@
 #include "appentry.h"
 #include "apprun.h"
 #include "manage.h"
+#include "zipapp.h"
 #include "dialogs.h"
 #include "i18n.h"
 #include "panic.h"
 
 #include "loader.h"
 #include "netinit.h"
+#include "netlog.h"
 #include "netrecovery.h"
 #include "devfile.h"
+#include "devkeep.h"
 #include "devnet.h"
 #include "bootlog.h"
 #include "usbstart.h"
@@ -229,6 +232,10 @@ static void tcp_net_deinit (const char *reason, int *listener) {
 		for (;;) usleep(50 * 1000);
 #endif
 	net_deinit();
+	// On the way out, also the WiiConnect24 service libogc started with the
+	// network: the next title starts its own.
+	if (tcp_stop)
+		net_wc24cleanup();
 	netrecovery_cleanup_complete();
 }
 
@@ -288,12 +295,16 @@ static void * ld_tcp_func (void *arg) {
 			init_start = gettime();
 			retries = 32;
 			ta->state = LDTCPS_INITIALIZING;
+			netlog_start();
 
 			while (retries) {
+				u64 attempt_start = gettime();
+
 				res = BOOTLOG("net_init_async", net_init_async(NULL, NULL));
 
 				if (res) {
 					gprintf("net_init_async failed: %d\n", res);
+					netlog_failed(res, false, 0);
 					break;
 				}
 
@@ -306,6 +317,10 @@ static void * ld_tcp_func (void *arg) {
 					start_cancelled = true;
 					break;
 				}
+				// Before the next try or the cleanup: what IOS says now.
+				if (res < 0)
+					netlog_failed(res, net_get_status() == -EBUSY,
+							ticks_to_millisecs(gettime() - attempt_start));
 				if (ticks_to_millisecs(gettime() - init_start) >= HBC_NET_INIT_TIMEOUT_MS) {
 					// netinit_wait's own -ETIMEDOUT: IOS never answered, so
 					// the cleanup waits out that step like a cancelled one.
@@ -330,6 +345,7 @@ static void * ld_tcp_func (void *arg) {
 			if (!injected_init_failure && res >= 0) {
 				injected_init_failure = true;
 				res = -ETIMEDOUT;
+				netlog_failed(res, false, ticks_to_millisecs(gettime() - init_start));
 			}
 #endif
 			if (res < 0) {
@@ -340,6 +356,7 @@ static void * ld_tcp_func (void *arg) {
 				if (res != -ECANCELED) {
 					netrecovery_request();
 					tcp_net_deinit("Failed INIT", NULL);
+					netlog_cleaned();
 				}
 				ta->state = LDTCPS_UNINITIALIZED;
 				continue;
@@ -352,6 +369,7 @@ static void * ld_tcp_func (void *arg) {
 				hlog("Network: up at %s\n", inet_ntoa(ip));
 			}
 			net_starts++;
+			netlog_up(ticks_to_millisecs(gettime() - init_start));
 
 			mask = net_gethostip () & 0xffff0000;
 
@@ -439,8 +457,19 @@ static void * ld_tcp_func (void *arg) {
 				continue;
 			}
 
-			if (devnet_handle(sn, buf, sa.sin_addr.s_addr)) {
-				tcp_close(sn);
+			bool keep;
+
+			if (devnet_handle(sn, buf, sa.sin_addr.s_addr, &keep)) {
+				int next = DEVKEEP_CLOSE;
+				u32 served = 1;
+
+				while (keep && (next = devkeep_next(sn, buf, served++,
+						loader_tcp_may_wait)) == DEVKEEP_NEXT)
+					devnet_handle(sn, buf, sa.sin_addr.s_addr, &keep);
+				if (next == DEVKEEP_DROP)
+					net_close(sn);
+				else
+					tcp_close(sn);
 				continue;
 			}
 
@@ -541,6 +570,10 @@ void loader_init (void) {
 	if (res) {
 		gprintf ("error creating thread: %d\n", res);
 	}
+}
+
+bool loader_tcp_may_wait (void) {
+	return !tcp_stop && !tcp_restart;
 }
 
 bool loader_deinit (void) {
@@ -1236,11 +1269,14 @@ void loader_load(loader_result *result, view *sub_view, app_entry *entry) {
 	if (manage_is_zip(ta.data)) {
 		gprintf("we got a .zip\n");
 
-		if (manage_check_zip_app(ta.data, ta.data_len, result->dirname,
-									&result->bytes))
+		uint32_t bytes;
+
+		if (zipapp_check(ta.data, ta.data_len, result->dirname, &bytes)) {
+			result->bytes = bytes;
 			result->type = LT_ZIP_APP;
-		else if (manage_check_zip_theme(ta.data, ta.data_len))
+		} else if (manage_check_zip_theme(ta.data, ta.data_len)) {
 			result->type = LT_ZIP_THEME;
+		}
 
 		if (result->type == LT_UNKNOWN) {
 			blob_free(ta.data);
@@ -1340,7 +1376,9 @@ bool loader_handle_zip_app(loader_result *result, view *sub_view) {
 		return false;
 	}
 
-	strcat(buf2, ":/");
+	strcat(buf2, ":");
+	strcat(buf2, app_path);
+	strcat(buf2, "/");
 	strcat(buf2, result->dirname);
 	if (dir_exists(buf2)) {
 		strcat(buf, "\n\n");
@@ -1359,9 +1397,16 @@ bool loader_handle_zip_app(loader_result *result, view *sub_view) {
 		return false;
 	}
 
-	if (!manage_run(sub_view, result->dirname, result->data,
-					result->data_len, result->bytes)) {
-		ld_error (result, sub_view, "extract", text_err_extract_zip);
+	s32 err = manage_run(sub_view, result->dirname, result->data,
+					result->data_len, result->bytes);
+
+	if (err) {
+		hlog("ZIP install of %s failed: %d\n", result->dirname, (int) err);
+		if (err == -ENOSPC)
+			ld_error (result, sub_view, "no_space",
+						_("Not enough free space to extract the ZIP file"));
+		else
+			ld_error (result, sub_view, "extract", text_err_extract_zip);
 		blob_free(result->data);
 		return false;
 	}

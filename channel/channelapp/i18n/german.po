@@ -249,32 +249,6 @@ msgstr "Beenden, zum Systemmenü"
 msgid "Shutdown"
 msgstr "Herunterfahren"
 
-#: source/update.c:232
-#, c-format
-msgid ""
-"An update to the Homebrew Channel (version %s, replacing the installed "
-"version %s) is available for installation, do you want to update now?\n"
-"\n"
-"Release notes:\n"
-"\n"
-"%s"
-msgstr ""
-"Ein Update für den Homebrew Channel ist verfügbar (Version %s, ersetzt die "
-"aktuelle Version %s). Soll jetzt aktualisiert werden?\n"
-"\n"
-"Versionsinfo:\n"
-"\n"
-"%s"
-
-#: source/update.c:262
-#, c-format
-msgid "Downloading Update (%u kB)"
-msgstr "Lade Update (%u KB)"
-
-#: source/update.c:304
-msgid "Download failed"
-msgstr "Download fehlgeschlagen"
-
 #: source/widgets.c:16
 msgid "<no description>"
 msgstr "<keine Beschreibung>"

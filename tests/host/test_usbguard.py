@@ -30,7 +30,8 @@ class UsbguardTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.exe = pathlib.Path(cls.tmp.name) / "usbguard_host"
-        subprocess.run([CC, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+        # gnu99: strict C99 hides usleep and clock_gettime in Linux's headers.
+        subprocess.run([CC, "-std=gnu99", "-O2", "-Wall", "-Wextra", "-Werror",
                         "-D_CRT_SECURE_NO_WARNINGS", "-DUSBGUARD_NO_OGC",
                         "-DUSBGUARD_SETTLE_MS=100", "-DUSBGUARD_D2X_GIVEUP_MS=250",
                         "-I", str(root / "sdk/usbguard"),

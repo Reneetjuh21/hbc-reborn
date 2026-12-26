@@ -67,8 +67,9 @@ static volatile bool abort_flag;
 
 static struct {
 	FILE *f;
-	u32 size;
+	u32 left;              // bytes a download still has to send
 	bool compress;
+	bool failed;           // an upload's frame was bad or not written
 	volatile s32 result;   // the worker's, read by the receive loop
 	devstream_stats *stats;
 } job;
@@ -150,6 +151,7 @@ static void *put_worker(void *arg) {
 		u64 t0 = gettime();
 
 		if (!slot->raw_len) {
+			job.failed = err != 0;
 			if (slot->err && !err)
 				err = slot->err;
 			MQ_Send(q_free, slot, MQ_MSG_BLOCK);
@@ -190,27 +192,40 @@ static void *put_worker(void *arg) {
 }
 
 s32 devstream_put(s32 s, const char *path, const char *part, u32 size,
-				  devstream_stats *stats) {
+				  u32 offset, bool resume, devstream_stats *stats) {
 	u8 hdr[FRAME_HDR];
-	u32 left = size;
+	struct stat st;
+	u32 left = size - offset;
+	bool lost = false;   // the connection, not the card or a bad frame
 	s32 err = 0;
 
-	job.f = fopen(part, "wb");
+	if (offset > size || (offset && (stat(part, &st) || st.st_size != (off_t) offset)))
+		return -EINVAL;
+	job.f = fopen(part, offset ? "r+b" : "wb");
 	if (!job.f)
 		return -errno;
+	if (offset && fseeko(job.f, offset, SEEK_SET)) {
+		err = -errno;
+		fclose(job.f);
+		return err;
+	}
+	stats->raw = offset;
+	job.failed = false;
 	job.stats = stats;
 	job.result = 0;
 
 	if (!setup()) {
 		fclose(job.f);
-		unlink(part);
+		if (!offset)
+			unlink(part);
 		return -ENOMEM;
 	}
 	if (!start_worker(put_worker)) {
 		MQ_Close(q_full);
 		MQ_Close(q_free);
 		fclose(job.f);
-		unlink(part);
+		if (!offset)
+			unlink(part);
 		return -ENOMEM;
 	}
 
@@ -220,10 +235,12 @@ s32 devstream_put(s32 s, const char *path, const char *part, u32 size,
 
 		if (devfile_aborted()) {
 			err = -EINTR;
+			lost = true;
 		} else if (job.result) {
 			err = job.result;   // the card failed (full): stop receiving
 		} else if (!tcp_read(s, hdr, FRAME_HDR, NULL, NULL)) {
 			err = -EIO;
+			lost = true;
 		} else {
 			slot->raw_len = get_u32(hdr);
 			slot->wire_len = get_u32(hdr + 4);
@@ -231,8 +248,10 @@ s32 devstream_put(s32 s, const char *path, const char *part, u32 size,
 			if (!slot->raw_len || slot->raw_len > FRAME_MAX || slot->raw_len > left ||
 					!slot->wire_len || slot->wire_len > slot->raw_len)
 				err = -EPROTO;
-			else if (!tcp_read(s, slot->wire, slot->wire_len, NULL, NULL))
+			else if (!tcp_read(s, slot->wire, slot->wire_len, NULL, NULL)) {
 				err = -EIO;
+				lost = true;
+			}
 		}
 		stats->net += diff_ticks(t0, gettime());
 
@@ -255,13 +274,16 @@ s32 devstream_put(s32 s, const char *path, const char *part, u32 size,
 	teardown();
 
 	err = job.result;
-	if (fclose(job.f) && !err)
-		err = -errno;
+	if (fclose(job.f)) {
+		job.failed = true;
+		if (!err)
+			err = -errno;
+	}
 	if (!err) {
 		unlink(path);
 		if (rename(part, path))
 			err = -errno;
-	} else {
+	} else if (!resume || !lost || job.failed || size - left < DEVSTREAM_RESUME_MIN) {
 		unlink(part);
 	}
 	return err;
@@ -272,7 +294,7 @@ static void *get_worker(void *arg) {
 	z_stream z = { 0 };  // zlib reads zalloc/zfree/opaque from here
 	bool in_mem1 = job.compress && zmem_use(&z);
 	bool z_ok = job.compress && deflateInit(&z, DEFLATE_LEVEL) == Z_OK;
-	u32 left = job.size, backoff = 0;
+	u32 left = job.left, backoff = 0;
 	s32 err = 0;
 	(void) arg;
 
@@ -328,7 +350,8 @@ static void *get_worker(void *arg) {
 	return NULL;
 }
 
-void devstream_get(s32 s, const char *path, bool compress, devstream_stats *stats) {
+void devstream_get(s32 s, const char *path, u32 offset, bool compress,
+				   devstream_stats *stats) {
 	struct stat st;
 	u8 hdr[8];
 	bool sending = true;
@@ -343,8 +366,21 @@ void devstream_get(s32 s, const char *path, bool compress, devstream_stats *stat
 		devfile_reply(s, -errno, NULL, 0);
 		return;
 	}
-	job.size = st.st_size;
-	stats->size = job.size;
+	if (offset > (u32) st.st_size) {
+		fclose(job.f);
+		devfile_reply(s, -EINVAL, NULL, 0);
+		return;
+	}
+	if (offset && fseeko(job.f, offset, SEEK_SET)) {
+		s32 err = -errno;
+
+		fclose(job.f);
+		devfile_reply(s, err, NULL, 0);
+		return;
+	}
+	job.left = (u32) st.st_size - offset;
+	stats->size = st.st_size;
+	stats->raw = offset;
 	job.compress = compress;
 	job.stats = stats;
 
@@ -362,7 +398,7 @@ void devstream_get(s32 s, const char *path, bool compress, devstream_stats *stat
 	}
 
 	put_u32(hdr, 0);
-	put_u32(hdr + 4, job.size);
+	put_u32(hdr + 4, st.st_size);
 	u64 t0 = gettime();
 	sending = devfile_send_all(s, hdr, sizeof(hdr));
 	stats->net += diff_ticks(t0, gettime());

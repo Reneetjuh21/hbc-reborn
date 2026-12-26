@@ -27,6 +27,9 @@ const gfx_queue_entry *avatar_frame(bool pointer, s32 x, s32 y, u32 down, u32 he
 // Whether A was pressed on it this frame (or the PC asked for the picker:
 // avatar_ask_picker); asking clears it.
 bool avatar_clicked(void);
+// Not beside the grid, which takes the whole screen (browser.c); the
+// playground shows it all the same.
+void avatar_show(bool show);
 void avatar_ask_picker(void);
 // Plays the Mii Channel body's animation of this name (for looking at
 // them: HBCD, `hbc.py anim`): a one-shot once, a looping one until the next

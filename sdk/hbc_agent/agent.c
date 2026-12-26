@@ -40,6 +40,7 @@
 
 #include "../../channel/channelapp/config.h"
 #include "devfile.h"
+#include "devkeep.h"
 #include "devstream.h"
 #include "tcp.h"
 #include "discover.h"
@@ -520,7 +521,7 @@ static s32 status_json(char *buf, size_t size) {
 	json_safe(version, cfg.version, sizeof(version));
 
 	n = snprintf(buf, size,
-			"{\"agent\":true,\"version\":\"%s\",\"proto\":%d,\"app\":\"%s\","
+			"{\"agent\":true,\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\",\"offset\"],\"app\":\"%s\","
 			"\"app_version\":\"%s\",\"uptime_ms\":%u,\"ios\":%d,\"ios_revision\":%d,"
 			"\"ahbprot\":%s,\"arena1_free\":%u,\"arena2_free\":%u,\"heap_free\":%u,\"heap_arena\":%u,"
 			"\"agent_stack_used\":%u,\"agent_stack_size\":%u,"
@@ -646,7 +647,14 @@ void agent_power_off(void) {
 	__reload();
 }
 
-static void handle(s32 s, const u8 *hdr, u32 client_ip) {
+static bool may_listen(u32 my);
+static u32 serving;   // the generation of the thread in handle()
+
+static bool may_wait(void) {
+	return may_listen(serving);
+}
+
+static void handle(s32 s, u8 *hdr, u32 client_ip) {
 	if (!memcmp(hdr, "HBCV", 4)) {
 		static const char version[] = CHANNEL_VERSION_STR " agent";
 
@@ -661,8 +669,18 @@ static void handle(s32 s, const u8 *hdr, u32 client_ip) {
 			devfile_reply(s, -ENOMEM, NULL, 0);
 		free(json);
 	} else if (!memcmp(hdr, "HBCF", 4)) {
-		devfile_handle(s, hdr, cfg.priority + AGENT_TRANSFER_BOOST, cfg.priority, NULL);
-		devstream_release();
+		int next = DEVKEEP_CLOSE;
+		u32 served = 1;
+		bool keep;
+
+		do {
+			keep = devfile_handle(s, hdr, cfg.priority + AGENT_TRANSFER_BOOST, cfg.priority, NULL);
+			devstream_release();
+		} while (keep && (next = devkeep_next(s, hdr, served++, may_wait)) == DEVKEEP_NEXT);
+		if (next == DEVKEEP_DROP) {
+			net_close(s);
+			return;
+		}
 	} else if (!memcmp(hdr, "HBCN", 4)) {
 		set_log_target(client_ip, get_u16(hdr + 4));
 		devfile_reply(s, 0, NULL, 0);
@@ -811,6 +829,7 @@ static void *agent_thread(void *arg) {
 
 		// Like HBC, answer only the Wii's own /16.
 		in_request = true;
+		serving = my;
 		if ((sa.sin_addr.s_addr & 0xffff0000) != mask ||
 				!tcp_read_timeout(s, hdr, sizeof(hdr), NULL, NULL, LD_HEADER_TIMEOUT))
 			net_close(s);
