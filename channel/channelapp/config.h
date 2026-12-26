@@ -36,7 +36,7 @@ void memstats(int reset);
 
 // Where new versions are, for About and the HOME menu: HBC does not look for
 // them itself. The menu has room for about 38 characters.
-#define PROJECT_URL "github.com/Monsterray/hbc-reborn"
+#define PROJECT_URL "github.com/Reneetjuh21/hbc-reborn"
 
 #define USBGECKO_CHANNEL 1
 
