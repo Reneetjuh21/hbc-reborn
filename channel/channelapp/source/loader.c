@@ -231,6 +231,10 @@ static void tcp_net_deinit (const char *reason, int *listener) {
 		for (;;) usleep(50 * 1000);
 #endif
 	net_deinit();
+	// On the way out, also the WiiConnect24 service libogc started with the
+	// network: the next title starts its own.
+	if (tcp_stop)
+		net_wc24cleanup();
 	netrecovery_cleanup_complete();
 }
 

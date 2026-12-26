@@ -182,6 +182,14 @@ static inline s32 hbc_netlog_connect(s32 s, struct sockaddr_in *sa) {
 	return res;
 }
 
+/* At exit, when the log started the network: stop it, and the WiiConnect24
+ * service libogc starts with it. Left running, the next title's network
+ * sometimes did not come up until the Wii was fully restarted. */
+static void hbc_netlog_net_stop(void) {
+	net_deinit();
+	net_wc24cleanup();
+}
+
 /* Returns 0 when connected, or a negative error code. */
 static inline s32 hbc_netlog_init(void) {
 	hbc_netlog_block block;
@@ -214,6 +222,8 @@ static inline s32 hbc_netlog_init(void) {
 				 ticks_to_millisecs(diff_ticks(start, gettime())) < HBC_NETLOG_INIT_MS);
 		if (res < 0)
 			return res;
+		/* Before the log's own atexit() below, so it runs after it. */
+		atexit(hbc_netlog_net_stop);
 	}
 
 	if (hbc_netlog_lock == LWP_MUTEX_NULL && LWP_MutexInit(&hbc_netlog_lock, false) < 0)
