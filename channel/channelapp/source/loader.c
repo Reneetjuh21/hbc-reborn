@@ -26,6 +26,7 @@
 
 #include "loader.h"
 #include "netinit.h"
+#include "netlog.h"
 #include "netrecovery.h"
 #include "devfile.h"
 #include "devkeep.h"
@@ -294,12 +295,16 @@ static void * ld_tcp_func (void *arg) {
 			init_start = gettime();
 			retries = 32;
 			ta->state = LDTCPS_INITIALIZING;
+			netlog_start();
 
 			while (retries) {
+				u64 attempt_start = gettime();
+
 				res = BOOTLOG("net_init_async", net_init_async(NULL, NULL));
 
 				if (res) {
 					gprintf("net_init_async failed: %d\n", res);
+					netlog_failed(res, false, 0);
 					break;
 				}
 
@@ -312,6 +317,10 @@ static void * ld_tcp_func (void *arg) {
 					start_cancelled = true;
 					break;
 				}
+				// Before the next try or the cleanup: what IOS says now.
+				if (res < 0)
+					netlog_failed(res, net_get_status() == -EBUSY,
+							ticks_to_millisecs(gettime() - attempt_start));
 				if (ticks_to_millisecs(gettime() - init_start) >= HBC_NET_INIT_TIMEOUT_MS) {
 					// netinit_wait's own -ETIMEDOUT: IOS never answered, so
 					// the cleanup waits out that step like a cancelled one.
@@ -336,6 +345,7 @@ static void * ld_tcp_func (void *arg) {
 			if (!injected_init_failure && res >= 0) {
 				injected_init_failure = true;
 				res = -ETIMEDOUT;
+				netlog_failed(res, false, ticks_to_millisecs(gettime() - init_start));
 			}
 #endif
 			if (res < 0) {
@@ -358,6 +368,7 @@ static void * ld_tcp_func (void *arg) {
 				hlog("Network: up at %s\n", inet_ntoa(ip));
 			}
 			net_starts++;
+			netlog_up(ticks_to_millisecs(gettime() - init_start));
 
 			mask = net_gethostip () & 0xffff0000;
 

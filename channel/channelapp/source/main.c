@@ -27,6 +27,7 @@
 #include "font.h"
 #include "widgets.h"
 #include "avatar.h"
+#include "netlog.h"
 #include "miipick.h"
 #include "miiplay.h"
 #include "view.h"
@@ -550,6 +551,13 @@ void main_real(void) {
 				}
 				added = app_entry_add(changed);
 				reload = true;
+			}
+			// The network's failed starts, to the card (netlog.h).
+			if (netlog_pending() && !app_entry_is_loading()) {
+				char root[16];
+
+				if (app_entry_get_path(root))
+					netlog_write(strcat(root, ":"));
 			}
 			if (reload) {
 				app_sel = sel[0] ? app_entry_find(sel) : NULL;

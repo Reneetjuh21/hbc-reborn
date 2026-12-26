@@ -50,6 +50,7 @@ test's own docstring: edit the docstring, then run the script.
 | [`test_miidraw.py`](host/test_miidraw.py) | sdk/mii's drawing (miidraw.c) on the PC, through tests/host/miidraw_host: |
 | [`test_miifx.py`](host/test_miifx.py) | sdk/mii's effects (miifx.c) on the PC, through tests/host/miifx_host: |
 | [`test_netinit.py`](host/test_netinit.py) | Run the actual network wait against a busy/failed IOS and timed requests. |
+| [`test_netlog.py`](host/test_netlog.py) | The network's failed starts on the card: what a line says, and how sd:/hbc/netlog.txt grows and starts over. |
 | [`test_netrecovery.py`](host/test_netrecovery.py) | Exercise cleanup supervision independently of the wedged worker mutex. |
 | [`test_overlay_ui.py`](host/test_overlay_ui.py) | Build tests/host/overlay_preview/preview.c with the host compiler and check that the overlay's scripted walk through every menu reaches each page and closes. |
 | [`test_panic_host.py`](host/test_panic_host.py) | Build tests/host/panic_host/test.c on the host: the crash screen's plain logic (channel/channelapp/source/panic_core.h: where a stack walk may read, the backtrace, the cause text, the crash block `hbc.py crash` reads) and the stub's IPC wait (channel/channelapp/stub/ipc_wait.h: a limit, late replies taken). |

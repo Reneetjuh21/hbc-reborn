@@ -112,7 +112,8 @@ network adds one). `wc24` is what WiiConnect24
 is set up for ([sdk/wc24](../sdk/wc24/README.md)), without the Wii number. `transfer_style` is how this start shows a file name too
 long for the on-screen transfer line: `scroll`, `bounce` or `truncate`,
 picked at random; `HBCT` with the name in header bytes 4-15 forces one until
-HBC restarts (`hbc.py transfer-style`). `net_hang` is what a network cleanup
+HBC restarts (`hbc.py transfer-style`). `net_fails` counts the failed
+attempts to start the network; `sd:/hbc/netlog.txt` says why. `net_hang` is what a network cleanup
 that never returns inside IOS does: `wait` (the default: the menu carries
 on, the network is off until HBC starts again) or `reload` (HBC reloads the
 installed channel at once, for a developer's Wii); `HBCR` with `r` or `w` in

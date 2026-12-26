@@ -36,6 +36,7 @@
 #include "zmem.h"
 #include "home.h"
 #include "changeq.h"
+#include "netlog.h"
 #include "usbmsd.h"
 #include "view.h"
 #include "xml.h"
@@ -287,6 +288,7 @@ static s32 status_json(char *buf, size_t size) {
 	n = grow(n, size, agent_overlay_cost_json(buf + n, size - n));
 	n = grow(n, size, agent_overlay_state(buf + n, size - n));
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"transfer_style\":\"%s\"", view_transfer_style()));
+	n = grow(n, size, snprintf(buf + n, size - n, ",\"net_fails\":%u", (unsigned) netlog_fails()));
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"net_hang\":\"%s\"",
 			settings.net_hang_reload ? "reload" : "wait"));
 	{

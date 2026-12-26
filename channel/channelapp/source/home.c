@@ -33,6 +33,7 @@
 #include "title.h"
 #include "xml.h"
 #include "bootlog.h"
+#include "netlog.h"
 
 #include "home.h"
 
@@ -278,7 +279,9 @@ home_action home_show(void) {
 		snprintf(network_text, sizeof(network_text), "%u.%u.%u.%u", ip >> 24,
 				 (ip >> 16) & 0xff, (ip >> 8) & 0xff, ip & 0xff);
 	else
-		snprintf(network_text, sizeof(network_text), "Not initialized");
+		snprintf(network_text, sizeof(network_text), "%s%s",
+				 netlog_trouble() ? netlog_trouble() : loader_tcp_initializing() ? "Connecting" :
+				 "Not initialized", netlog_trouble() ? ", trying again" : "");
 
 	// HBC buzzes the remote when the pointer enters a button and stops it a
 	// few frames later from its own loop, which the overlay pauses: stop it
