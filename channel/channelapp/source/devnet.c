@@ -208,7 +208,7 @@ static s32 status_json(char *buf, size_t size) {
 	int i, n;
 
 	n = snprintf(buf, size,
-			"{\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\",\"wait\"],\"ios\":%d,\"ios_revision\":%d,"
+			"{\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\",\"wait\",\"offset\"],\"ios\":%d,\"ios_revision\":%d,"
 			"\"ahbprot\":%s,\"arena1_free\":%u,\"arena2_free\":%u,"
 			"\"heap_free\":%u,\"tcp_stack_used\":%u,"
 			"\"tcp_stack_size\":%u,\"init_ms\":%u,\"scan_ms\":%u,"

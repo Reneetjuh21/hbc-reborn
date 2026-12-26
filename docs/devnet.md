@@ -48,7 +48,7 @@ Error numbers are newlib's, not the host's: for example `EBADMSG` is 77 and
 | `HBCV` | zero | none | NUL-terminated version string (no reply header) |
 | `HBCS` | zero | none | JSON status |
 | `HBCW` | upload count (u32 at 4), ms (u16 at 8) | none | JSON status, held back until `upload.seq` is no longer that count, or for that many ms (5000 at most). HBC leaving or restarting its network ends the wait early. Other connections wait meanwhile. Feature `wait`; HBC only, an agent closes it unanswered |
-| `HBCF` | op (1), flags (1), path length (2), size (4), 0 (4) | path, then the data for a put | see below |
+| `HBCF` | op (1), flags (1), path length (2), size (4), offset (4; ops `p` and `g`, else 0) | path, then the data for a put | see below |
 | `HBCN` | log port (2), zero | none | empty; sets the app log target |
 | `HBCC` | zero | none | empty; forgets the reported crash (protocol 3) |
 | `HBCA` | name length (u16 at 4), flags (u16 at 6) | the name, UTF-8, up to 63 bytes in all with an optional NUL and file after it | empty; the play log's name for the next Wiiload upload, kept 2 minutes (protocol 5). The receive dialog shows the file (hbc.py sends `<app>/boot.dol`) with the sender's address below, else the name; an older HBC reads the name alone. Flag 1 installs a ZIP upload without asking (protocol 6); the length may then be 0 |
@@ -88,7 +88,8 @@ the flag and closes, waiting up to a second for the client to do the same.
 ```
 
 `features` (protocol 10) lists what this HBC or agent can do, by name: `keep`
-([kept connections](#kept-connections)) and `wait` (`HBCW`; HBC only). Check
+([kept connections](#kept-connections)) and `wait` (`HBCW`; HBC only) and `offset`
+([transfers that continue](#transfers-that-continue)). Check
 for a name there rather than comparing `proto`: the agent counts its own.
 
 `proto` is 10 when `features` exists, 9 when the file op `E` (tree and pattern delete) exists, 8 when the file op `A` and every FAT attribute in a listing exist, 7 when the file op `R` (rename and move) exists, 6 when `HBCA` takes flags and `upload` exists, 5 when `HBCA` exists, and 4 when `HBCL` and the crash fields
@@ -423,10 +424,31 @@ Ops `p` and `g` move data in frames of at most 64 KiB:
 | 12 | wire length | data |
 
 An upload sends frames until their raw lengths add up to `size`. HBC checks
-every CRC and answers `EBADMSG` if any frame fails, deleting the partial file.
+every CRC and answers `EBADMSG` if any frame fails, deleting the partial file
+(a lost connection can [leave it](#transfers-that-continue)).
 A download ends with a terminator frame whose raw and wire lengths are 0 and
 whose CRC field holds the read status (0, or a negative errno). The client
 must check every CRC and the total length.
+
+#### Transfers that continue
+
+With the feature `offset` (protocol 10; HBC and the agent), header bytes 12-15
+of `p` and `g` say where in the file the frames start. An older HBC ignores
+them, so check for the feature first.
+
+- `g`: the reply header still has the whole file's size. An offset past the end
+  is `EINVAL`. The file may have changed since the first part was read:
+  compare the whole with op `C` afterwards, as `hbc.py` does.
+- `p`: `size` is the whole file's. `path.part` must hold exactly `offset` bytes,
+  or the answer is `EINVAL` and the part is left alone. The Wii does not know
+  whose part it is: read its length with `S` and its CRC-32 with `C`, both on
+  `path.part`, and compare them with the same bytes on the PC before asking.
+- `p` with flag `0x40`: if the connection is lost (or HBC leaves) after 1 MiB or
+  more of the file is there, `path.part` stays. A bad frame, a card error, or a
+  client without the flag still deletes it.
+
+A part nobody continues stays on the card until the same path is uploaded
+again or it is deleted.
 
 On the Wii, the loader thread handles the network while a worker thread
 handles SD and zlib, passing four MEM2 buffer pairs through message queues.

@@ -521,7 +521,7 @@ static s32 status_json(char *buf, size_t size) {
 	json_safe(version, cfg.version, sizeof(version));
 
 	n = snprintf(buf, size,
-			"{\"agent\":true,\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\"],\"app\":\"%s\","
+			"{\"agent\":true,\"version\":\"%s\",\"proto\":%d,\"features\":[\"keep\",\"offset\"],\"app\":\"%s\","
 			"\"app_version\":\"%s\",\"uptime_ms\":%u,\"ios\":%d,\"ios_revision\":%d,"
 			"\"ahbprot\":%s,\"arena1_free\":%u,\"arena2_free\":%u,\"heap_free\":%u,\"heap_arena\":%u,"
 			"\"agent_stack_used\":%u,\"agent_stack_size\":%u,"

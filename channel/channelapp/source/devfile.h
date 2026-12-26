@@ -10,6 +10,7 @@
 // HBCF header byte 5 for op 'g': the client accepts zlib frames.
 #define DEVNET_FLAG_COMPRESS 0x01
 #define DEVNET_FLAG_REPLACE 0x02    // op R: replace a file at the destination
+#define DEVNET_FLAG_RESUME 0x40     // op p: a lost connection leaves path.part to continue
 #define DEVNET_FLAG_KEEP 0x80       // any op: another request follows on this connection
 
 // The most recent file transfer, for the status reply.

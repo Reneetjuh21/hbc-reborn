@@ -74,6 +74,8 @@ class FakeHBC:
         self.keep_max = 32        # devkeep.h DEVKEEP_REQUESTS
         self.keep_idle = 1.0      # DEVKEEP_IDLE_MS
         self.keep_break = None    # close a kept connection as this op arrives, once
+        self.cuts = []            # frames each next transfer carries before it is cut off
+        self.transfers = []       # (op, path, offset) of every p and g
         self.waits = []           # HBCW: (seq, ms)
         self.result_delay = None  # seconds before an upload's result is there
         self.lock = threading.Lock()
@@ -275,7 +277,7 @@ class FakeHBC:
         elif magic == b"HBCF":
             op = chr(hdr[4])
             self.keep_asked = bool(hdr[5] & 0x80)
-            path_len, size = struct.unpack(">HI", hdr[6:12])
+            path_len, size, offset = struct.unpack(">HII", hdr[6:16])
             path = self.recv(conn, path_len).decode()
             self.requests.append((op, path))
             if op in "pP" and path.endswith("/"):
@@ -308,8 +310,19 @@ class FakeHBC:
                 while conn.recv(65536):
                     pass
             elif op == "p":
-                data, left = bytearray(), size
+                self.transfers.append((op, path, offset))
+                part = path + ".part"
+                if offset and len(self.files.get(part, b"")) != offset:
+                    return self.reply(conn, -EINVAL)
+                data, left = bytearray(self.files.get(part, b"")[:offset]), size - offset
+                cut = self.cuts.pop(0) if self.cuts else None
                 while left:
+                    if cut == 0:   # as devstream_put(): kept from 1 MiB on, when asked
+                        self.files.pop(part, None)
+                        if hdr[5] & 0x40 and len(data) >= 1 << 20:
+                            self.files[part] = bytes(data)
+                        raise ConnectionError("cut")
+                    cut = cut and cut - 1
                     raw_len, wire_len, crc = struct.unpack(">III", self.recv(conn, 12))
                     wire = self.recv(conn, wire_len)
                     raw = zlib.decompress(wire) if wire_len < raw_len else wire
@@ -319,13 +332,20 @@ class FakeHBC:
                     data += raw
                     left -= raw_len
                 self.make_dirs(parent(path))
+                self.files.pop(part, None)
                 self.files[path] = bytes(data)
                 self.mtimes[path] = int(time.time()) + self.clock
                 self.reply(conn, 0)
             elif op == "g":
                 data = self.files[path]
+                self.transfers.append((op, path, offset))
+                if offset > len(data):
+                    return self.reply(conn, -EINVAL)
                 conn.sendall(struct.pack(">iI", 0, len(data)))
-                for frame in hbc.frames(data, level=6 if hdr[5] & 1 else 0):
+                cut = self.cuts.pop(0) if self.cuts else None
+                for n, frame in enumerate(hbc.frames(data, 6 if hdr[5] & 1 else 0, offset)):
+                    if n == cut:
+                        raise ConnectionError("cut")
                     conn.sendall(frame)
                 conn.sendall(bytes(12))
             elif op == "L":
@@ -450,6 +470,8 @@ class HBCToolTest(unittest.TestCase):
         self.fake.attrs = {}
         self.fake.full = set()
         self.fake.features = list(self.features)
+        self.fake.cuts = []
+        self.fake.transfers = []
         for cache in (hbc._proto, hbc._features):
             cache.clear()
         self.addCleanup(hbc.drop_kept, WII)

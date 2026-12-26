@@ -924,6 +924,8 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 	u8 op = hdr[4];
 	u16 path_len = get_u16(hdr + 6);
 	u32 size = get_u32(hdr + 8);
+	// Ops p and g: where the frames start (feature "offset"); 0 from older clients.
+	u32 offset = op == 'p' || op == 'g' ? get_u32(hdr + 12) : 0;
 	bool trailing_slash;
 	struct stat st;
 	s32 err;
@@ -959,6 +961,10 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 	case 'P':
 	case 'p':
 		// An oversized upload cannot be drained sensibly; the reply closes it.
+		if (offset > size) {
+			devfile_reply(s, -EINVAL, NULL, 0);
+			break;
+		}
 		if (size > DEVFILE_PUT_MAX) {
 			devfile_reply(s, -EFBIG, NULL, 0);
 			break;
@@ -969,14 +975,15 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 			break;
 		}
 		// Over a read-only file: refused before any data, as a normal FS does.
-		err = !stat(path, &st) && (path_attr(path, &st) & FA_RO) ? -EACCES : room_for(path, size);
+		err = !stat(path, &st) && (path_attr(path, &st) & FA_RO) ? -EACCES : room_for(path, size - offset);
 		if (err) {
 			devfile_reply(s, err, NULL, 0);
 			break;
 		}
 		make_parents(path);
 		snprintf(part, sizeof(part), "%s.part", path);
-		err = op == 'p' ? devstream_put(s, path, part, size, &devfile_last.st)
+		err = op == 'p' ? devstream_put(s, path, part, size, offset,
+									hdr[5] & DEVNET_FLAG_RESUME, &devfile_last.st)
 						: file_put_raw(s, path, part, size);
 		if (!err && changed)
 			changed(path);
@@ -989,7 +996,7 @@ static void file_request(s32 s, const u8 *hdr, devfile_change_fn changed) {
 		file_get_raw(s, path);
 		break;
 	case 'g':
-		devstream_get(s, path, hdr[5] & DEVNET_FLAG_COMPRESS, &devfile_last.st);
+		devstream_get(s, path, offset, hdr[5] & DEVNET_FLAG_COMPRESS, &devfile_last.st);
 		break;
 	case 'L':
 		file_list(s, path);
