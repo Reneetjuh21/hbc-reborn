@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 
 #include <ogcsys.h>
@@ -13,6 +14,12 @@ int devkeep_next (s32 s, u8 *hdr, u32 served, bool (*go_on)(void)) {
 	s32 res;
 
 	if (served >= DEVKEEP_REQUESTS)
+		return DEVKEEP_CLOSE;
+
+	// An accepted socket can be a blocking one (in Dolphin it is): the read
+	// below would then wait for a quiet client for ever, and HBC with it.
+	res = net_fcntl (s, F_GETFL, 0);
+	if (res < 0 || net_fcntl (s, F_SETFL, res | 4) < 0)
 		return DEVKEEP_CLOSE;
 
 	while (true) {

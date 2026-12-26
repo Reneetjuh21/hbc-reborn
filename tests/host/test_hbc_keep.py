@@ -115,6 +115,19 @@ class KeptConnectionTest(tool.HBCToolTest):
         self.assertEqual(self.fake.files["sd:/big.bin"], src.read_bytes())
         self.assertNotIn("sd:/big.bin.part", self.fake.files)
 
+    def test_an_upload_continues_after_a_silence(self):
+        src = self.big()
+        self.fake.cut_eio = True
+        self.fake.cuts = [20]
+        self.cli("put", str(src), "sd:/quiet.bin")
+        self.assertEqual(self.moved("p"), [0, self.HALF])
+        self.assertEqual(self.fake.files["sd:/quiet.bin"], src.read_bytes())
+        # EIO and no part is the card's: said at once.
+        self.fake.cuts = [5]
+        with self.assertRaisesRegex(SystemExit, "EIO"):
+            self.cli("put", str(src), "sd:/card.bin")
+        self.assertEqual(self.moved("p"), [0, self.HALF, 0])
+
     def test_an_upload_continues_in_a_later_run(self):
         src = self.big()
         self.fake.cuts = [20, 0, 0]

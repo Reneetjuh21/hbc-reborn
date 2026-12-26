@@ -75,6 +75,7 @@ class FakeHBC:
         self.keep_idle = 1.0      # DEVKEEP_IDLE_MS
         self.keep_break = None    # close a kept connection as this op arrives, once
         self.cuts = []            # frames each next transfer carries before it is cut off
+        self.cut_eio = False      # a cut upload is answered with EIO: the line went quiet
         self.transfers = []       # (op, path, offset) of every p and g
         self.waits = []           # HBCW: (seq, ms)
         self.result_delay = None  # seconds before an upload's result is there
@@ -321,6 +322,12 @@ class FakeHBC:
                         self.files.pop(part, None)
                         if hdr[5] & 0x40 and len(data) >= 1 << 20:
                             self.files[part] = bytes(data)
+                        if self.cut_eio:
+                            self.reply(conn, -5)
+                            conn.shutdown(socket.SHUT_WR)
+                            while conn.recv(65536):
+                                pass
+                            return
                         raise ConnectionError("cut")
                     cut = cut and cut - 1
                     raw_len, wire_len, crc = struct.unpack(">III", self.recv(conn, 12))
@@ -471,6 +478,7 @@ class HBCToolTest(unittest.TestCase):
         self.fake.full = set()
         self.fake.features = list(self.features)
         self.fake.cuts = []
+        self.fake.cut_eio = False
         self.fake.transfers = []
         for cache in (hbc._proto, hbc._features):
             cache.clear()

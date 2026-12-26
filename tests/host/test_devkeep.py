@@ -14,7 +14,8 @@ HEADERS = {
                  "typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32;\n"
                  "typedef uint64_t u64; typedef int32_t s32;\n",
     "ogcsys.h": "#include <gctypes.h>\n",
-    "network.h": "#include <gctypes.h>\ns32 net_read(s32 s, void *mem, s32 len);\n",
+    "network.h": "#include <gctypes.h>\ns32 net_read(s32 s, void *mem, s32 len);\n"
+                 "s32 net_fcntl(s32 s, u32 cmd, u32 flags);\n",
     "ogc/mutex.h": "#pragma once\ntypedef u32 mutex_t;\n",
     "ogc/lwp_watchdog.h": "#include <gctypes.h>\nu64 gettime(void);\n"
                           "#define diff_ticks(a, b) ((b) - (a))\n"
@@ -24,6 +25,7 @@ HEADERS = {
 HARNESS = r"""
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <string.h>
 #include <time.h>
@@ -37,8 +39,16 @@ u64 gettime(void) {
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000ull + t.tv_nsec / 1000000;
 }
+// An accepted socket blocks until told not to, as in Dolphin.
+static u32 socket_flags;
+s32 net_fcntl(s32 s, u32 cmd, u32 flags) {
+	(void) s;
+	if (cmd == F_SETFL)
+		socket_flags = flags;
+	return cmd == F_GETFL ? (s32) socket_flags : 0;
+}
 s32 net_read(s32 s, void *mem, s32 len) {
-	ssize_t n = recv(s, mem, len, MSG_DONTWAIT);
+	ssize_t n = recv(s, mem, len, socket_flags & 4 ? MSG_DONTWAIT : 0);
 	return n < 0 ? -errno : n;
 }
 void tcp_wait_readable(s32 s, s32 ms) {
@@ -117,7 +127,7 @@ class DevkeepTest(unittest.TestCase):
             subprocess.run([CC, "-std=gnu99", "-Wall", "-Werror", f"-I{tmp}", f"-I{source}",
                             str(tmp / "check.c"), str(source / "devkeep.c"), "-o", str(exe)],
                            check=True)
-            subprocess.run([str(exe)], check=True, timeout=30)
+            subprocess.run([str(exe)], check=True, timeout=10)
 
 
 if __name__ == "__main__":

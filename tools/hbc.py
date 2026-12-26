@@ -44,7 +44,7 @@ CHECKSUM_BYTES_PER_S = 1 << 20
 PUT_ATTEMPTS = 3
 
 # newlib errno values the client acts on
-ENOENT, EACCES, EEXIST, EXDEV, EISDIR, EINVAL, ENOSYS, ELOOP = 2, 13, 17, 18, 21, 22, 88, 92
+ENOENT, EIO, EACCES, EEXIST, EXDEV, EISDIR, EINVAL, ENOSYS, ELOOP = 2, 5, 13, 17, 18, 21, 22, 88, 92
 
 
 class HBCError(Exception):
@@ -698,18 +698,28 @@ def put_file(wii, remote, data, level=6, progress=None):
         return reply
     resume = ("offset" in _features.get(wii, ()) and size >= RESUME_MIN and
               len(remote.encode("utf-8")) + len(".part") < 256)
-    attempt = 1
+    attempt, offset = 1, None
     while True:
         try:
-            offset = upload_offset(wii, remote, f, size) if resume else 0
+            if offset is None:
+                offset = upload_offset(wii, remote, f, size) if resume else 0
             if offset:
                 continuing(remote, offset, size)
             return put_from(wii, remote, f, size, offset, resume, level, progress)
         except LOST:
             if not resume or attempt >= TRANSFER_ATTEMPTS:
                 raise
-            attempt += 1
+            offset = None
             time.sleep(1)
+        except HBCError as exc:
+            # EIO is also the Wii's word for "nothing came for 10 s": it then
+            # kept the part. After a card error there is none.
+            if exc.code != EIO or not resume or attempt >= TRANSFER_ATTEMPTS:
+                raise
+            offset = upload_offset(wii, remote, f, size)
+            if not offset:
+                raise
+        attempt += 1
 
 
 def put_from(wii, remote, f, size, offset, resume, level, progress):
