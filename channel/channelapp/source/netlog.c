@@ -9,7 +9,7 @@
 
 const char *netlog_reason(int32_t res, bool busy) {
 	if (busy)
-		return "IOS never finished";
+		return "not finished in time";
 	switch (-res) {
 	case ETIMEDOUT: return "no IP address";     // every step before it worked
 	case EAGAIN: return "IOS is not ready";
@@ -33,17 +33,11 @@ static int add(char *out, size_t size, int n, const char *name, int32_t rc, cons
 	return r < 0 ? n : n + r;
 }
 
-void netlog_format(char *out, size_t size, const char *when, uint32_t start, uint32_t attempt,
-		int32_t res, bool busy, uint32_t took_ms, const netlog_probe *p) {
+static void add_probe(char *out, size_t size, int n, const netlog_probe *p) {
 	char v[32];
-	int n = snprintf(out, size, "%s  start %u.%u failed: %s (%d) after %u.%u s", when,
-			(unsigned) start, (unsigned) attempt, netlog_reason(res, busy), (int) res,
-			(unsigned) (took_ms / 1000), (unsigned) (took_ms / 100 % 10));
 
-	if (!p || p->link_rc == NETLOG_NOT_ASKED)
-		return;
 	snprintf(v, sizeof(v), "%d/%u", (int) p->link[0], (unsigned) p->link[1]);
-	n = add(out, size, n, "; link", p->link_rc, v);
+	n = add(out, size, n, " link", p->link_rc, v);
 	if (p->if_rc < 0) {
 		add(out, size, n, "; interface", p->if_rc, "");
 		return;
@@ -55,6 +49,31 @@ void netlog_format(char *out, size_t size, const char *when, uint32_t start, uin
 	snprintf(v, sizeof(v), "%u.%u.%u.%u", (unsigned) (p->ip >> 24), (unsigned) (p->ip >> 16 & 255),
 			(unsigned) (p->ip >> 8 & 255), (unsigned) (p->ip & 255));
 	add(out, size, n, ", IP", p->ip_rc, v);
+}
+
+bool netlog_no_device(const netlog_probe *p) {
+	return p->link_rc == -6;      // IPC_ENOENT
+}
+
+void netlog_format_after(char *out, size_t size, const char *when, uint32_t start,
+		uint32_t attempt, const netlog_probe *p) {
+	int n = snprintf(out, size, "%s  start %u.%u stopped%s:", when, (unsigned) start,
+			(unsigned) attempt, netlog_no_device(p) ? ", IOS has no network device" : "");
+
+	add_probe(out, size, n, p);
+}
+
+void netlog_format(char *out, size_t size, const char *when, uint32_t start, uint32_t attempt,
+		int32_t res, bool busy, uint32_t took_ms, const netlog_probe *p) {
+	int n = snprintf(out, size, "%s  start %u.%u failed: %s (%d) after %u.%u s", when,
+			(unsigned) start, (unsigned) attempt, netlog_reason(res, busy), (int) res,
+			(unsigned) (took_ms / 1000), (unsigned) (took_ms / 100 % 10));
+
+	if (!p || p->link_rc == NETLOG_NOT_ASKED)
+		return;
+	if (n >= 0 && (size_t) n < size)
+		n += snprintf(out + n, size - n, ";");
+	add_probe(out, size, n, p);
 }
 
 #ifdef _WIN32
@@ -108,6 +127,7 @@ static int written;
 static volatile uint32_t fails;
 static const char *volatile trouble;
 static uint32_t starts, attempts;
+static bool ask_later;           // the last failure was a busy one
 
 // ---- Asking IOS --------------------------------------------------------------
 
@@ -247,6 +267,7 @@ void netlog_failed(int32_t res, bool busy, uint32_t took_ms) {
 	memset(&p, 0, sizeof(p));
 	p.link_rc = NETLOG_NOT_ASKED;
 	// Not while libogc's own request is still with IOS.
+	ask_later = busy;
 	if (!busy)
 		ask(&p);
 	clock_text(when, sizeof(when));
@@ -257,6 +278,25 @@ void netlog_failed(int32_t res, bool busy, uint32_t took_ms) {
 		noted = 1;
 	}
 	netlog_format(lines[noted], NETLOG_LINE, when, starts, attempts, res, busy, took_ms, &p);
+	hlog("Network: %s\n", lines[noted] + strlen(when) + 2);
+	noted++;
+}
+
+void netlog_cleaned(void) {
+	netlog_probe p;
+	char when[24];
+
+	if (!ask_later)
+		return;
+	ask_later = false;
+	memset(&p, 0, sizeof(p));
+	ask(&p);
+	if (netlog_no_device(&p))
+		trouble = "restart the Wii";
+	if (noted > NETLOG_LINES)
+		return;
+	clock_text(when, sizeof(when));
+	netlog_format_after(lines[noted], NETLOG_LINE, when, starts, attempts, &p);
 	hlog("Network: %s\n", lines[noted] + strlen(when) + 2);
 	noted++;
 }

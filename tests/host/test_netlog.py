@@ -36,6 +36,13 @@ int main(int argc, char **argv) {
 	p.link_rc = NETLOG_NOT_ASKED;
 	show(-ETIMEDOUT, true, 30000, &p, NETLOG_LINE);
 	show(-12345, false, 0, NULL, NETLOG_LINE);
+	{
+		char out[NETLOG_LINE];
+		netlog_probe none = { .link_rc = -6, .if_rc = -6 }, there = { .link = { 0, 4 }, .if_rc = -8 };
+		assert(netlog_no_device(&none) && !netlog_no_device(&there));
+		netlog_format_after(out, sizeof(out), "2026-12-27 06:20:21", 2, 1, &none); puts(out);
+		netlog_format_after(out, sizeof(out), "2026-12-27 06:20:21", 2, 1, &there); puts(out);
+	}
 	p.link_rc = p.if_rc = 0;
 	for (i = 1; i < NETLOG_LINE; ++i)
 		show(-ETIMEDOUT, false, 4000000000u, &p, i);
@@ -62,12 +69,14 @@ class NetlogTest(unittest.TestCase):
         run = subprocess.run([str(self.dir / "netlog")], capture_output=True, text=True, timeout=20)
         self.assertEqual(run.returncode, 0, run.stderr[:800])
         at, timeout, again = "2026-12-27 06:20:21  start 2.3 failed: ", -errno.ETIMEDOUT, -errno.EAGAIN
-        self.assertEqual(run.stdout.splitlines()[:5], [
+        self.assertEqual(run.stdout.splitlines()[:7], [
             f"{at}no IP address ({timeout}) after 10.2 s; link 0/4; interface error 0, state 1, IP 192.168.1.46",
             f"{at}no IP address ({timeout}) after 10.2 s; link 0/4; interface error rc -22, state no answer, IP 0.0.0.0",
             f"{at}IOS is not ready ({again}) after 0.0 s; link rc -6; interface no answer",
-            f"{at}IOS never finished ({timeout}) after 30.0 s",
-            f"{at}error (-12345) after 0.0 s"])
+            f"{at}not finished in time ({timeout}) after 30.0 s",
+            f"{at}error (-12345) after 0.0 s",
+            "2026-12-27 06:20:21  start 2.1 stopped, IOS has no network device: link rc -6; interface rc -6",
+            "2026-12-27 06:20:21  start 2.1 stopped: link 0/4; interface rc -8"])
 
     def append(self, root):
         return subprocess.run([str(self.dir / "netlog"), str(root)], timeout=20).returncode == 0

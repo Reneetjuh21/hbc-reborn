@@ -2,8 +2,7 @@
 
 An Open Shop Channel client in the app list. Status (2026-12-26): browsing, search,
 installing and updates work in Dolphin. On a Wii the list comes in 1.3 s, with its icons,
-and installing and cancelling work; an update is found there, but installing one is not
-tried yet.
+and installing, cancelling and updating work.
 
 ## The service
 
@@ -53,7 +52,7 @@ The shop says this the first time.
 
 ## Left
 
-1. On a Wii: an update, the largest ZIP that fits, Nintendont's extra folder,
+1. On a Wii: the largest ZIP that fits, Nintendont's extra folder,
    repeated starts of the network before and after.
 2. Update all at once.
 3. Removing an app from its page in the shop.

@@ -31,11 +31,18 @@ typedef struct {
 
 // ---- Plain C, also built by tests/host/test_netlog.py ----
 
-// What a failed start's result means. busy: IOS never finished the start.
+// What a failed start's result means. busy: the start was still going on when
+// its time was up: a request IOS never answered, or libogc asking again and
+// again for a network device that IOS does not have.
 const char *netlog_reason(int32_t res, bool busy);
 // One line, without its end. attempt counts from 1 in each start.
 void netlog_format(char *out, size_t size, const char *when, uint32_t start, uint32_t attempt,
 		int32_t res, bool busy, uint32_t took_ms, const netlog_probe *p);
+// What IOS said just after a start that was still going on was stopped.
+void netlog_format_after(char *out, size_t size, const char *when, uint32_t start,
+		uint32_t attempt, const netlog_probe *p);
+// Whether IOS has no network device: only a full restart of the Wii has helped.
+bool netlog_no_device(const netlog_probe *p);
 // Adds the lines to <root>/hbc/netlog.txt, made when it is not there.
 bool netlog_append(const char *root, const char *const *lines, int count);
 
@@ -46,6 +53,8 @@ bool netlog_append(const char *root, const char *const *lines, int count);
 // some seconds).
 void netlog_start(void);
 void netlog_failed(int32_t res, bool busy, uint32_t took_ms);
+// The cleanup after a failure is done, so IOS can be asked about a busy one.
+void netlog_cleaned(void);
 void netlog_up(uint32_t took_ms);
 // The menu, each frame: writes what is noted, when root (NULL: no card yet).
 bool netlog_pending(void);

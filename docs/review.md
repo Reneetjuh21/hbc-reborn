@@ -101,9 +101,10 @@ reproduce with `tests/wii/wii_port_outage.py`. Next step: an elevated
 Such an app could keep the Wii off the network until a full restart; 1.16.2 closes
 the network in `hbc_netlog` and HBC itself ([history](history/1.16.md)). Open:
 - It still happened twice at a start of the next build, without such an app, and then
-  not in 13 more starts, and once more on 2026-12-27: IOS never answered the start
-  ([log](history/1.16.md)). Next: send from HBC with the shop open and closed, several
-  times each, and try without the `/dev/net/ip/top` probe
+  not in 13 more starts, and once more on 2026-12-27, when IOS probably
+  had no network device ([log](history/1.16.md)). If the next log says so: try whether
+  reloading IOS brings it back. Next: send from an HBC that has
+  run for half an hour or more (11 quick starts in a row were good), and try without the `/dev/net/ip/top` probe
   (`bootlog.c`).
 - An app with `hbc_agent` and without `hbc_netlog`: `hbc_agent_stop()` does not
   shut the network down, and what its `exit()` leaves open was not checked.

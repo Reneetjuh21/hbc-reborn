@@ -356,6 +356,7 @@ static void * ld_tcp_func (void *arg) {
 				if (res != -ECANCELED) {
 					netrecovery_request();
 					tcp_net_deinit("Failed INIT", NULL);
+					netlog_cleaned();
 				}
 				ta->state = LDTCPS_UNINITIALIZED;
 				continue;
