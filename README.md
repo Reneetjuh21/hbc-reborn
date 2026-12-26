@@ -67,6 +67,9 @@ fork (1.2.0 or later), either sent as a DOL like this or installed as the WAD.
 
 ## Using the channel
 
+The **Shop** tile, first in the app list, finds and installs apps from the
+[Open Shop Channel](https://oscwii.org): [docs/using-hbc.md](docs/using-hbc.md#the-shop).
+
 Hold-to-repeat and page-turning in the app picker, **New** and **Updated**
 badges on apps, and your own app order: [docs/using-hbc.md](docs/using-hbc.md).
 

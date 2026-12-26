@@ -122,6 +122,7 @@ lists every one with what it covers.
 | File times and flags from HBC and an app's agent (libogc 3, libogc2), and a re-sync that reads nothing | `python3 tests/wii/wii_file_meta.py WII-IP` | Wii in any HBC |
 | HOME > HBC > Restart network (keys checked against `overlay_ui` before each A) | `python3 tests/wii/wii_net_restart.py WII-IP` | Wii in any HBC |
 | Network start budget and cancellation, and cleanup supervision, on the PC | `python3 tests/host/test_netinit.py`, `python3 tests/host/test_netrecovery.py` | C compiler |
+| The shop: browse, search, install, reinstall, and every way an install can fail | build with `EXTRA_CFLAGS='-DSHOP_HOST=\"127.0.0.1\" -DSHOP_PORT=8431'`, then `python3 tests/dolphin/dolphin_shop.py IMAGE [OUTDIR] [--narrow]` | Dolphin |
 | A failed start cleaned up and retried with no input and no reload | build with `EXTRA_CFLAGS=-DHBC_TEST_INIT_FAILURE`, then `python3 tests/dolphin/dolphin_network_retry.py IMAGE` | Dolphin; never on a Wii |
 | A network cleanup that hangs: HBC carries on without a reload; with `--reload` (`net-hang reload`), a fresh IOS and the installed channel again, no loop | build the WAD with `EXTRA_CFLAGS=-DHBC_TEST_STUCK_NET_CLEANUP`, then `python3 tests/dolphin/dolphin_network_recovery.py [--reload] WAD` | Dolphin; never on a Wii |
 | File errors from HBC and an app's agent: a missing folder, a missing local file, a 400 MB upload to a card without room (`ENOSPC` at once) | `python3 tests/wii/wii_file_errors.py WII-IP` (SD with under 400 MB free), or `--dolphin` | Wii in any HBC, or Dolphin |

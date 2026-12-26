@@ -37,6 +37,7 @@
 #include "home.h"
 #include "changeq.h"
 #include "netlog.h"
+#include "shop.h"
 #include "usbmsd.h"
 #include "view.h"
 #include "xml.h"
@@ -322,6 +323,7 @@ static s32 status_json(char *buf, size_t size) {
 		n = grow(n, size, snprintf(buf + n, size - n, "}"));
 	}
 	n = grow(n, size, miipick_status_json(buf + n, size - n));
+	n = grow(n, size, shop_status_json(buf + n, size - n));
 	n = grow(n, size, miiplay_status_json(buf + n, size - n));
 	n = grow(n, size, dialogs_options_json(buf + n, size - n));
 	_CPU_ISR_Disable(level);

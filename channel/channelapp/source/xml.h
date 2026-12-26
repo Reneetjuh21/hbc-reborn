@@ -39,6 +39,7 @@ typedef struct {
 	// A hung network cleanup reloads the channel (netrecovery.h) instead of
 	// leaving the network off: developers only, `hbc.py net-hang`, no menu.
 	int net_hang_reload;
+	int shop_note;      // the shop's first-time message was read
 	char app_sel[64];
 	// The avatar's Mii, chosen in the Mii picker: its creation ID in hex.
 	char avatar_mii[17];

@@ -99,6 +99,10 @@ void widget_image(widget *w, s16 x, s16 y, s16 z,
 
 void widget_button (widget *w, s16 x, s16 y, s16 z,
 					button_size size, const char *caption);
+// A button with pictures of its own, of any size (gfx_resized); they stay the
+// caller's.
+void widget_picture_button(widget *w, s16 x, s16 y, s16 z, gfx_entity *tex,
+						gfx_entity *tex_focus, font_id font, const char *caption);
 void widget_button_scale(widget *w, f32 scale);
 void widget_button_set_caption(widget *w, font_id font, const char *caption);
 

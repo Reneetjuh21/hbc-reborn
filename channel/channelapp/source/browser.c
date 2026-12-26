@@ -17,6 +17,8 @@
 #include "devnet.h"
 #include "devfile.h"
 #include "avatar.h"
+#include "tex.h"
+#include "shop_png.h"
 
 #define AE_OFFSET 5
 #define TRANS_STEPS 20
@@ -45,6 +47,21 @@ static gfx_entity small_arrows[4];
 static bool arrows_grid;           // the arrows are the grid's
 static bool page_less, page_more;  // there is a page before, after
 
+// The first place is the shop's (shop.c), then come the apps: item 0 is not in
+// entries[], so nothing that sorts, deletes or launches apps meets it.
+static meta_info shop_meta;
+static app_entry shop_item = { .type = AET_BOOT_DOL, .run_state = APP_RUN_UNCHANGED, .dirname = "",
+		.meta = &shop_meta };
+static bool page_shown;            // not taken away (BA_REMOVE)
+
+static u32 item_count(void) {
+	return entry_count + 1;
+}
+
+static app_entry *item(u32 i) {
+	return i ? entries[i - 1] : &shop_item;
+}
+
 static int rows_of(int columns) {
 	return columns == 1 ? LIST_ROWS : GRID_ROWS;
 }
@@ -63,6 +80,8 @@ static browser_repeat nav_repeat;
 view * browser_init(void) {
 	v_browser = view_new (AE_OFFSET + MAX_TILES * 2, NULL,
 							0, 0, 0, 0);
+	shop_item.icon = tex_from_png(shop_png, shop_png_size, APP_ENTRY_ICON_WIDTH,
+							APP_ENTRY_ICON_HEIGHT);
 	browser_theme_reinit();
 
 	return v_browser;
@@ -70,6 +89,8 @@ view * browser_init(void) {
 
 void browser_deinit(void) {
 	view_free(v_browser);
+	tex_free(shop_item.icon);
+	shop_item.icon = NULL;
 	inited_widgets = false;
 	v_browser = NULL;
 }
@@ -116,7 +137,7 @@ static void browser_page_number(int left) {
 	widget_free(w);
 	if (!arrows_grid || (!page_less && !page_more))
 		return;
-	snprintf(text, sizeof(text), "%d/%d", top_offset / size + 1, ((int) entry_count + size - 1) / size);
+	snprintf(text, sizeof(text), "%d/%d", top_offset / size + 1, ((int) item_count() + size - 1) / size);
 	widget_label(w, left + GRID_ARROW, GRID_ARROW_Y + GRID_ARROW / 2, 0,
 				text, GRID_PAGE_W, FA_CENTERED, FA_EM_CENTERED, FONT_APPDESC);
 }
@@ -144,6 +165,8 @@ void browser_theme_reinit(void) {
 		for (i = 0; i < v_browser->widget_count; ++i)
 			widget_free(&v_browser->widgets[i]);
 
+	shop_meta.name = (char *) _("Shop");
+	shop_meta.short_description = (char *) _("Find and install apps");
 	browser_place_arrows(columns_current > 1);
 	widget_image (&v_browser->widgets[2],
 					view_width - 32 - theme_gfx[THEME_GECKO_ACTIVE]->w -
@@ -163,13 +186,13 @@ void browser_theme_reinit(void) {
 static void browser_set_top_offset(const app_entry *app) {
 	u32 i;
 
-	if (!app || (entry_count < 1)) {
+	if (!app) {
 		top_offset = 0;
 		return;
 	}
 
-	for (i = 0; i < entry_count; ++i)
-		if (entries[i] == app) {
+	for (i = 0; i < item_count(); ++i)
+		if (item(i) == app) {
 			top_offset = i;
 			break;
 		}
@@ -177,7 +200,7 @@ static void browser_set_top_offset(const app_entry *app) {
 	top_offset /= columns_new * rows_of(columns_new);
 	top_offset *= columns_new * rows_of(columns_new);
 
-	if (top_offset > entry_count - 1)
+	if (top_offset > item_count() - 1)
 		top_offset -= columns_new * rows_of(columns_new);
 }
 
@@ -227,12 +250,12 @@ void browser_gen_view(browser_action action, const app_entry *app) {
 	case BA_RELOAD:
 		if (app)
 			browser_set_top_offset(app);
-		else if (top_offset >= entry_count)
+		else if (top_offset >= item_count())
 			browser_set_top_offset(NULL);
 		break;
 
 	case BA_NEXT:
-		if (entry_count <= top_offset + (columns_new * rows_of(columns_new)))
+		if (item_count() <= top_offset + (columns_new * rows_of(columns_new)))
 			return;
 		top_offset += columns_current * rows_of(columns_current);
 		break;
@@ -251,7 +274,7 @@ void browser_gen_view(browser_action action, const app_entry *app) {
 		page_more = false;
 	} else {
 		page_less = top_offset > 0;
-		page_more = entry_count > top_offset + (columns_new * rows_of(columns_new));
+		page_more = item_count() > top_offset + (columns_new * rows_of(columns_new));
 	}
 
 	memset(val1, 0, sizeof(float) * MAX_TILES);
@@ -267,6 +290,10 @@ void browser_gen_view(browser_action action, const app_entry *app) {
 
 	first_set = !first_set;
 	focus = o2;
+	page_shown = action != BA_REMOVE;
+	// With no app to go to, the first app and not the shop before it.
+	if (!app && !top_offset && entry_count)
+		++focus;
 
 	xal = v_browser->widgets[0].coords.x;
 	xar = v_browser->widgets[1].coords.x;
@@ -291,8 +318,8 @@ void browser_gen_view(browser_action action, const app_entry *app) {
 
 	if (action != BA_REMOVE)
 		for (i = 0; i < (columns_new * rows_of(columns_new)); ++i) {
-			if (entry_count > top_offset + i) {
-				entry = entries[top_offset + i];
+			if (item_count() > top_offset + i) {
+				entry = item(top_offset + i);
 
 				if (entry && (entry == app))
 					focus += i;
@@ -388,13 +415,13 @@ bool browser_set_focus(u32 bd, u32 bh) {
 		int base = AE_OFFSET + (first_set ? 0 : MAX_TILES);
 		int local = v_browser->focus - base;
 		if (local >= 0 && local < columns_current * rows_of(columns_current) &&
-				(unsigned) (top_offset + local) < entry_count) {
-			int target = browser_edge_step(top_offset + local, entry_count,
+				(unsigned) (top_offset + local) < item_count()) {
+			int target = browser_edge_step(top_offset + local, item_count(),
 					columns_current, rows_of(columns_current), key);
 			if (target < top_offset)
-				browser_gen_view(BA_PREV, entries[target]);
+				browser_gen_view(BA_PREV, item(target));
 			else if (target >= top_offset + columns_current * rows_of(columns_current))
-				browser_gen_view(BA_NEXT, entries[target]);
+				browser_gen_view(BA_NEXT, item(target));
 			else
 				view_set_focus(v_browser, base + target - top_offset);
 			return true;
@@ -438,21 +465,34 @@ bool browser_set_focus(u32 bd, u32 bh) {
 	}
 }
 
+// The item with the focus, or -1.
+static int selected(void) {
+	int i;
+
+	if (!v_browser || !page_shown)
+		return -1;
+	i = v_browser->focus - AE_OFFSET - (first_set ? 0 : MAX_TILES);
+	if (i < 0 || i >= MAX_TILES || top_offset + i >= item_count())
+		return -1;
+	return top_offset + i;
+}
+
 app_entry *browser_sel(void) {
-	if ((entry_count < 1) || (v_browser->focus < AE_OFFSET))
-		return NULL;
+	int i = selected();
 
-	u32 i;
-	if (first_set)
-		i = top_offset + v_browser->focus - AE_OFFSET;
-	else
-		i = top_offset + v_browser->focus - MAX_TILES - AE_OFFSET;
+	return i > 0 ? item(i) : NULL;
+}
 
-	return entries[i];
+bool browser_shop_selected(void) {
+	return selected() == 0;
+}
+
+bool browser_is_empty(void) {
+	return !page_shown;
 }
 
 void browser_switch_mode(void) {
-	const app_entry *app = browser_sel();
+	const app_entry *app = browser_shop_selected() ? &shop_item : browser_sel();
 	int mode = 0;
 
 	if (columns_current == 1) {

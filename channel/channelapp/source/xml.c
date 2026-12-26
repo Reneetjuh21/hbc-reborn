@@ -369,6 +369,7 @@ bool settings_load(void) {
 	settings.new_badges = 0;
 	settings.sideways_remotes = 0;
 	settings.net_hang_reload = 0;
+	settings.shop_note = 0;
 	memset(settings.app_sel, 0, sizeof(settings.app_sel));
 	memset(settings.avatar_mii, 0, sizeof(settings.avatar_mii));
 
@@ -429,6 +430,7 @@ bool settings_load(void) {
 	settings.new_badges = _get_elem_int(node, "new_badges", 0) == 1;
 	settings.sideways_remotes = _get_elem_int(node, "sideways_remotes", 0) == 1;
 	settings.net_hang_reload = _get_elem_int(node, "net_hang_reload", 0) == 1;
+	settings.shop_note = _get_elem_int(node, "shop_note", 0) == 1;
 	s =_get_elem_cdata(node, "app_sel");
 	if (s) {
 		strncpy(settings.app_sel, s, sizeof(settings.app_sel));
@@ -496,6 +498,11 @@ bool settings_save(void) {
 	if (settings.net_hang_reload) {
 		node = mxmlNewElement(data, "net_hang_reload");
 		mxmlNewInteger(node, settings.net_hang_reload);
+	}
+
+	if (settings.shop_note) {
+		node = mxmlNewElement(data, "shop_note");
+		mxmlNewInteger(node, settings.shop_note);
 	}
 
 	if (strlen(settings.app_sel) > 0) {

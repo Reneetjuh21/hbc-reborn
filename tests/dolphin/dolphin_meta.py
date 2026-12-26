@@ -72,8 +72,9 @@ IR/Right = `Right X+`
 """
 # The pointer's height from the right stick's Y (Dolphin's profile maps it to
 # the IR; X does not move it, and every target here is at the screen's
-# middle): list rows 1-3, the app dialog's middle button (Load), off screen.
-ROW = {1: -0.25, 2: -0.05, 3: 0.15}
+# middle): the rows of apps 1-3 (the
+# shop's tile is above them), the app dialog's middle button (Load), off screen.
+ROW = {1: -0.05, 2: 0.15, 3: 0.35}
 LOAD = 0.61
 OFF = -1
 
@@ -229,7 +230,7 @@ def launch(wii, pad, out, folder, row, by_pointer):
         # the way, which leaves nothing selected), down to the app's row, then
         # A, A: the dialog must open on Load.
         pad.send(f"stick 0 {LOAD}; wait 1; stick 0 {OFF}; wait 1.5" +
-                 "; press PadS; wait 0.5" * row + "; wait 1")
+                 "; press PadS; wait 0.5" * (row + 1) + "; wait 1")
         pad.done()
         shot(wii, out, f"{folder}-selected")
         pad.send("press Cross; wait 3; press Cross; wait 1")

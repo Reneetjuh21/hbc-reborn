@@ -22,7 +22,7 @@ static const char *app_entry_default_description;
 #define GLOW_Z 0                         // over the button, under the name
 #define BADGE_GLOW_TAU (13.0f / 3.0f)   // how far the light reaches down, in rows
 
-enum { BADGE_NEW, BADGE_UPDATED, BADGE_COUNT };
+enum { BADGE_NEW, BADGE_UPDATED, BADGE_INSTALLED, BADGE_COUNT };
 
 typedef struct {
 	const char *label;
@@ -121,6 +121,7 @@ static void badge_gen_glow(badge_glow *g, const gfx_entity *button) {
 static void badge_theme_reinit(void) {
 	badge_gen_pill(&badge_pills[BADGE_NEW], _("New"));
 	badge_gen_pill(&badge_pills[BADGE_UPDATED], _("Updated"));
+	badge_gen_pill(&badge_pills[BADGE_INSTALLED], _("Installed"));
 	badge_gen_glow(&badge_glow_grid, theme_gfx[THEME_GRID_APP_ENTRY]);
 	badge_glow_grid.entity.w = GRID_TILE_W;
 	badge_glow_grid.entity.h = GRID_TILE_H;
@@ -350,7 +351,6 @@ void widget_image(widget *w, s16 x, s16 y, s16 z, gfx_entity *image,
 void widget_button (widget *w, s16 x, s16 y, s16 z, button_size size,
 					const char *caption) {
 	gfx_entity *tex, *tex_focus;
-	widget_layer *l;
 
 	switch (size) {
 	case BTN_SMALL:
@@ -368,6 +368,13 @@ void widget_button (widget *w, s16 x, s16 y, s16 z, button_size size,
 		tex_focus = theme_gfx[THEME_BUTTON_FOCUS];
 		break;
 	}
+
+	widget_picture_button(w, x, y, z, tex, tex_focus, FONT_BUTTON, caption);
+}
+
+void widget_picture_button(widget *w, s16 x, s16 y, s16 z, gfx_entity *tex,
+						gfx_entity *tex_focus, font_id font, const char *caption) {
+	widget_layer *l;
 
 	widget_init (w, WT_BUTTON, true, x, y, z, tex->w, tex->h, 4);
 
@@ -405,7 +412,7 @@ void widget_button (widget *w, s16 x, s16 y, s16 z, button_size size,
 	l->gfx_entry_count = 0;
 	l->gfx_entries = NULL;
 
-	widget_button_set_caption(w, FONT_BUTTON, caption);
+	widget_button_set_caption(w, font, caption);
 }
 
 // Draw a button smaller, its box and its caption's room too, where a dialog
@@ -443,7 +450,8 @@ void widget_button_set_caption(widget *w, font_id font, const char *caption) {
 	bw = w->width;
 	bh = w->height;
 	// A scaled button (widget_button_scale) has less to spare.
-	margin = bw < w->layers[0].gfx_entries[0].entity.entity->w ? 12 : 32;
+	margin = bw < w->layers[0].gfx_entries[0].entity.entity->w ||
+			bw < theme_gfx[THEME_BUTTON_TINY]->w ? 12 : 32;
 
 	c = font_get_char_count(font, caption, bw - margin);
 
@@ -463,14 +471,15 @@ static void widget_new_badge(widget *w, const app_entry *entry, badge_glow *glow
 	const badge_pill *bp;
 	const theme_badge_t *colors;
 	bool updated = entry->run_state == APP_RUN_UPDATED;
+	bool installed = entry->run_state == APP_RUN_INSTALLED;
 	const badge_glow *glow = updated && glow_src->pixels ? glow_src : NULL;
 	int count, glyphs, n = 0, x;
 	u16 pill_x, text_w;
 
 	memset(l, 0, sizeof(*l));
-	if (!settings.new_badges || entry->run_state == APP_RUN_UNCHANGED || entry->type == AET_THEME)
+	if ((!settings.new_badges && !installed) || entry->run_state == APP_RUN_UNCHANGED || entry->type == AET_THEME)
 		return;
-	bp = &badge_pills[updated ? BADGE_UPDATED : BADGE_NEW];
+	bp = &badge_pills[installed ? BADGE_INSTALLED : updated ? BADGE_UPDATED : BADGE_NEW];
 	colors = updated ? &theme.badge_updated : &theme.badge_new;
 	// A tiny theme tile would wrap the u16.
 	x = w->width - BADGE_INSET - bp->pill.w;

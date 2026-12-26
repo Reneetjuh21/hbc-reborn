@@ -28,6 +28,7 @@
 #include "widgets.h"
 #include "avatar.h"
 #include "netlog.h"
+#include "shop.h"
 #include "miipick.h"
 #include "miiplay.h"
 #include "view.h"
@@ -384,6 +385,7 @@ void main_real(void) {
 
 	app_entry *app_sel;
 	bool loading = false;
+	u64 empty_since = gettime();
 
 	loader_result ld_res;
 	entry_point ep;
@@ -574,6 +576,12 @@ void main_real(void) {
 		if (loading)
 			view_throbber_tickle();
 
+		// Without a card there are no apps, but there is the shop.
+		if (loading || !browser_is_empty())
+			empty_since = gettime();
+		else if (v_current == v_browser && diff_sec(empty_since, gettime()) >= 3)
+			browser_gen_view(BA_ADD, NULL);
+
 		if ((frame % 30) == 0)
 			app_entry_scan();
 
@@ -715,6 +723,18 @@ void main_real(void) {
 
 				if (clicked == 3) {
 					loader_tcp_init ();
+					continue;
+				}
+
+				if (browser_shop_selected()) {
+					char dir[64];
+
+					browser_reset_repeat();
+					bubble_popall();
+					if (shop_show(dir, sizeof(dir))) {
+						app_sel = app_entry_find(dir);
+						browser_gen_view(BA_RELOAD, app_sel);
+					}
 					continue;
 				}
 
@@ -951,6 +971,7 @@ void main_real(void) {
 	// to do any pending work if the tcp thread does block.
 	// A worker stuck in a cleanup cannot stop: park it, so it never runs
 	// again over the app, the stub or libogc's unfinished state.
+	shop_deinit ();
 	if (!loader_deinit ())
 		loader_tcp_park ();
 	app_entry_deinit ();

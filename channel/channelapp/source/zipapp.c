@@ -23,6 +23,8 @@
 #endif
 
 #define ENTRIES_MAX 1024
+// Cave Story in the shop has 4731.
+#define SHOP_ENTRIES_MAX 8192
 #define NAME_SIZE 256
 // The apps folder, a name and ".part".
 #define PATH_SIZE (NAME_SIZE + 256)
@@ -35,24 +37,33 @@
 // NAME.part; zipapp_recover finishes from that after a power cut. Files are
 // copied over, not renamed: FAT's rename writes two directory entries, and a
 // cut between them can leave two names on one file's data, or none.
+// Names are inside the apps folder; under the second head, of a shop's app,
+// they are inside the folder that holds the apps folder.
 #define LIST_NAME "zip-install.txt"
 #define LIST_HEAD "HBC ZIP install 1\n"
+#define LIST_HEAD_SHOP "HBC ZIP install 2\n"   // as long
 #define LIST_LINE (8 + 1 + 10 + 1 + NAME_SIZE)
-#define LIST_MAX (sizeof(LIST_HEAD) + (ENTRIES_MAX + 1) * LIST_LINE)
+#define LIST_MAX (sizeof(LIST_HEAD) + (SHOP_ENTRIES_MAX + 1) * LIST_LINE)
 
 // Names that stay inside the app's folder and mean the same on FAT: no
-// "..", no empty or "." component, no absolute path, drive or backslash.
-// NAME.part is this file's own.
+// ".." or other folder of only dots, no empty one, no absolute path, drive or
+// backslash. NAME.part is this file's own.
 static bool name_ok(const char *name) {
 	size_t len = strlen(name);
-	const char *p;
+	const char *p, *from = name;
 
-	if (!len || name[0] == '/' || strstr(name, "..") || strstr(name, "//") ||
-			!strncmp(name, "./", 2) || strstr(name, "/./"))
+	if (!len || name[0] == '/' || strstr(name, "//"))
 		return false;
-	for (p = name; *p; ++p)
-		if ((unsigned char) *p < 0x20 || *p == '\\' || *p == ':')
+	for (p = name; ; ++p) {
+		if (!*p || *p == '/') {
+			if (p != from && strspn(from, ".") >= (size_t) (p - from))
+				return false;
+			from = p + 1;
+			if (!*p)
+				break;
+		} else if ((unsigned char) *p < 0x20 || *p == '\\' || *p == ':')
 			return false;
+	}
 	return len < sizeof(PART) || strcasecmp(name + len - (sizeof(PART) - 1), PART);
 }
 
@@ -121,16 +132,61 @@ out:
 	return ret;
 }
 
-static int make_parents(char *path, size_t from) {
-	char *p = path + from;
+typedef struct {
+	const char *apps_dir;
+	const char *base;       // what the names are inside of
+	const char *slug;       // a shop's app: its folder; else NULL
+	uint64_t need, largest;
+	uint32_t cluster;
+	uint8_t *buf;
+	char *list;
+	size_t list_len, list_size;
+	char (*kept)[NAME_SIZE];   // a shop's app: what it brings that is there already
+	int kept_count;
+	char *made;             // the folders this install made, each with its 0
+	size_t made_len;
+	zipapp_progress progress;
+	void *arg;
+	uint64_t done;
+} install;
+
+// Remembers a folder made, for a failure to take away again. Without memory
+// for it, it stays.
+static void note_made(install *in, const char *path) {
+	size_t n = strlen(path) + 1;
+	char *more = realloc(in->made, in->made_len + n);
+
+	if (!more)
+		return;
+	in->made = more;
+	memcpy(more + in->made_len, path, n);
+	in->made_len += n;
+}
+
+static void remove_made(install *in) {
+	size_t end = in->made_len, at;
+
+	while (end) {   // the last made first: the innermost
+		for (at = end - 1; at && in->made[at - 1]; --at)
+			;
+		rmdir(in->made + at);
+		end = at;
+	}
+	in->made_len = 0;
+}
+
+static int make_parents(install *in, char *path) {
+	char *p = path + strlen(in->base);
 	struct stat st;
 	int err = 0;
 
 	while (!err && (p = strchr(p + 1, '/'))) {
 		*p = 0;
-		if (stat(path, &st))
+		if (stat(path, &st)) {
 			err = MKDIR(path) ? -(errno ? errno : EIO) : 0;
-		else if (!S_ISDIR(st.st_mode))
+			if (!err)
+				note_made(in, path);
+		} else if (!S_ISDIR(st.st_mode))
 			err = -ENOTDIR;
 		*p = '/';
 	}
@@ -175,19 +231,6 @@ static bool holds(const char *path, uint32_t size, uint32_t crc, uint8_t *buf) {
 	close(fd);
 	return !n && done == size && (uint32_t) sum == crc;
 }
-
-typedef struct {
-	const char *apps_dir;
-	uint64_t need, largest;
-	bool new_app;   // its folder was not there: a failure takes it away again
-	uint32_t cluster;
-	uint8_t *buf;
-	char *list;
-	size_t list_len, list_size;
-	zipapp_progress progress;
-	void *arg;
-	uint64_t done;
-} install;
 
 // Every byte is written twice, first beside its place and then to it.
 static void add_progress(install *in, uint32_t n) {
@@ -252,7 +295,7 @@ static int copy(const char *from, const char *to, install *in) {
 }
 
 static int make_paths(const install *in, const char *name, char *path, char *part) {
-	if ((size_t) snprintf(path, PATH_SIZE, "%s/%s", in->apps_dir, name) >=
+	if ((size_t) snprintf(path, PATH_SIZE, "%s/%s", in->base, name) >=
 			PATH_SIZE - sizeof(PART))
 		return -ENAMETOOLONG;
 	snprintf(part, PATH_SIZE, "%.*s" PART, (int) (PATH_SIZE - sizeof(PART)), path);
@@ -334,9 +377,22 @@ static int write_list(install *in) {
 	return err;
 }
 
+// The folder that holds the apps folder.
+static int parent_of(const char *apps_dir, char *base) {
+	char *p;
+
+	if ((size_t) snprintf(base, PATH_SIZE, "%s", apps_dir) >= PATH_SIZE)
+		return -ENAMETOOLONG;
+	p = strrchr(base, '/');
+	if (!p || strcasecmp(p, "/apps"))
+		return -EINVAL;
+	*p = 0;
+	return 0;
+}
+
 int zipapp_recover(const char *apps_dir) {
-	install in = { .apps_dir = apps_dir };
-	char path[PATH_SIZE];
+	install in = { .apps_dir = apps_dir, .base = apps_dir };
+	char path[PATH_SIZE], base[PATH_SIZE];
 	struct stat st;
 	char *list = NULL;
 	size_t len, body;
@@ -366,7 +422,10 @@ int zipapp_recover(const char *apps_dir) {
 		close(fd);
 		list[len] = 0;
 		body = len > 8 ? len - 8 : 0;
-		if (body >= sizeof(LIST_HEAD) - 1 && !memcmp(list, LIST_HEAD, sizeof(LIST_HEAD) - 1) &&
+		if (!strncmp(list, LIST_HEAD_SHOP, sizeof(LIST_HEAD) - 1) && !parent_of(apps_dir, base))
+			in.base = base;
+		if (body >= sizeof(LIST_HEAD) - 1 &&
+				(in.base == base || !memcmp(list, LIST_HEAD, sizeof(LIST_HEAD) - 1)) &&
 				list[body - 1] == '\n' && strlen(list) == len) {
 			sum = strtoul(list + body, NULL, 16);
 			list[body] = 0;
@@ -385,6 +444,196 @@ int zipapp_recover(const char *apps_dir) {
 out:
 	free(list);
 	free(in.buf);
+	return err;
+}
+
+// ---- A shop's app ---------------------------------------------------------------
+
+// Where a file of a shop's ZIP belongs.
+enum { TO_APP, TO_FOLDER, TO_KEEP, TO_NOWHERE, TO_REFUSE };
+
+// Another way to write a protected folder on FAT: "private." and "private "
+// are "private", and HOMEBR~1 is a longer name's.
+static bool shop_name_ok(const char *name) {
+	const char *p;
+
+	if (!name_ok(name))
+		return false;
+	for (p = name; *p; ++p)
+		if (((*p == '.' || *p == ' ') && (!p[1] || p[1] == '/')) ||
+				(*p == '~' && p[1] >= '0' && p[1] <= '9'))
+			return false;
+	return true;
+}
+
+static bool is_top(const char *name, size_t len, const char *const *names) {
+	for (; *names; ++names)
+		if (strlen(*names) == len && !strncasecmp(name, *names, len))
+			return true;
+	return false;
+}
+
+// TO_KEEP: only where there is nothing yet, as it is another app's or could
+// be the user's; unit gets what must not be there: a file at the top, or
+// "apps/NAME". unit may be NULL.
+static int shop_place(const char *slug, const char *name, char *unit) {
+	// Saves, BootMii, HBC's own files, a Wii U's, and an emulated NAND's.
+	static const char *const never[] = { "private", "bootmii", "hbc", "wiiu", "title", "ticket",
+			"shared1", "shared2", "sys", "import", "meta", "tmp", NULL };
+	static const char *const never_file[] = { "apps", "boot.dol", "boot.elf", "bootmini.elf",
+			"private", "bootmii", "hbc", NULL };
+	static const char *const nothing[] = { "__MACOSX", NULL };
+	const char *slash = strchr(name, '/'), *second;
+	size_t top = slash ? (size_t) (slash - name) : strlen(name);
+
+	if (!slash) {
+		if (is_top(name, top, never_file))
+			return TO_REFUSE;
+		if (unit)
+			strcpy(unit, name);
+		return TO_KEEP;
+	}
+	if (is_top(name, top, nothing))
+		return TO_NOWHERE;
+	if (is_top(name, top, never))
+		return TO_REFUSE;
+	if (top != 4 || strncasecmp(name, "apps", 4))
+		return TO_FOLDER;
+	second = strchr(slash + 1, '/');
+	if (!second)
+		return TO_REFUSE;   // a file in the apps folder: the install's list
+	if (strlen(slug) == (size_t) (second - slash - 1) &&
+			!strncasecmp(slash + 1, slug, second - slash - 1))
+		return TO_APP;
+	if (unit)
+		snprintf(unit, NAME_SIZE, "%.*s", (int) (second - name), name);
+	return TO_KEEP;
+}
+
+// Notes what a shop's ZIP brings that is there already, before anything is
+// written: its own files would be there after that.
+static int find_kept(unzFile uf, uLong entries, install *in) {
+	char name[NAME_SIZE], unit[NAME_SIZE], path[PATH_SIZE];
+	unz_file_info fi;
+	struct stat st;
+	uLong i;
+	int k;
+
+	in->kept = malloc(ZIPAPP_KEPT_MAX * sizeof(in->kept[0]));
+	if (!in->kept)
+		return -ENOMEM;
+	if (unzGoToFirstFile(uf) != UNZ_OK)
+		return -EBADMSG;
+	for (i = 0; i < entries; ++i) {
+		if ((i && unzGoToNextFile(uf) != UNZ_OK) || entry_info(uf, &fi, name))
+			return -EBADMSG;
+		if (!fi.uncompressed_size)
+			continue;
+		if (!shop_name_ok(name))
+			return -EINVAL;
+		switch (shop_place(in->slug, name, unit)) {
+		case TO_REFUSE:
+			return -EPERM;
+		case TO_KEEP:
+			break;
+		default:
+			continue;
+		}
+		snprintf(path, sizeof(path), "%s/%s", in->base, unit);
+		for (k = 0; k < in->kept_count && strcasecmp(in->kept[k], unit); ++k)
+			;
+		if (k < in->kept_count || stat(path, &st))
+			continue;
+		if (in->kept_count == ZIPAPP_KEPT_MAX)
+			return -E2BIG;
+		strcpy(in->kept[in->kept_count++], unit);
+	}
+	return 0;
+}
+
+// Whether a file of the ZIP is not installed.
+static bool left_out(const install *in, const char *name) {
+	char unit[NAME_SIZE];
+	int k, to;
+
+	if (!in->slug)
+		return false;
+	to = shop_place(in->slug, name, unit);
+	if (to != TO_KEEP)
+		return to == TO_NOWHERE;
+	for (k = 0; k < in->kept_count; ++k)
+		if (!strcasecmp(in->kept[k], unit))
+			return true;
+	return false;
+}
+
+static bool note_extra(zipapp_shop *info, const char *name, bool folder) {
+	char item[NAME_SIZE + 4];
+	const char *p;
+	size_t used = strlen(info->extra), n;
+
+	n = snprintf(item, sizeof(item), folder ? "/%s/" : "/%s", name);
+	for (p = info->extra; (p = strstr(p, item)); p += n)
+		if ((p == info->extra || p[-1] == ' ') && (!p[n] || p[n] == ','))
+			return true;
+	if (used + n + 3 > sizeof(info->extra))
+		return false;
+	snprintf(info->extra + used, sizeof(info->extra) - used, "%s%s", used ? ", " : "", item);
+	return true;
+}
+
+int zipapp_shop_check(const uint8_t *data, size_t data_len, const char *slug, zipapp_shop *info) {
+	unz_global_info gi;
+	unz_file_info fi;
+	char name[NAME_SIZE], unit[NAME_SIZE], *p;
+	uint64_t total = 0;
+	int boots = 0, to, err = -EBADMSG;
+	uLong i;
+	unzFile uf = unzOpen((void *) data, data_len);
+
+	memset(info, 0, sizeof(*info));
+	if (!uf)
+		return -EBADMSG;
+	if (!strcasecmp(slug, LIST_NAME) || unzGetGlobalInfo(uf, &gi) != UNZ_OK || !gi.number_entry ||
+			gi.number_entry > SHOP_ENTRIES_MAX)
+		goto out;
+	for (i = 0; i < gi.number_entry; ++i) {
+		if ((i && unzGoToNextFile(uf) != UNZ_OK) || entry_info(uf, &fi, name))
+			goto out;
+		if (!shop_name_ok(name) || (fi.flag & 1)) {
+			gprintf("refused entry '%s'\n", name);
+			goto out;
+		}
+		if (!fi.uncompressed_size)
+			continue;
+		to = shop_place(slug, name, unit);
+		if (to == TO_REFUSE) {
+			snprintf(info->extra, sizeof(info->extra), "/%.190s", name);
+			err = -EPERM;
+			goto out;
+		}
+		if (to == TO_NOWHERE)
+			continue;
+		total += fi.uncompressed_size;
+		info->files++;
+		if (to == TO_APP) {
+			p = strrchr(name, '/') + 1;
+			if (p - name == (ptrdiff_t) (5 + strlen(slug) + 1) &&
+					(!strcasecmp(p, "boot.dol") || !strcasecmp(p, "boot.elf")))
+				++boots;
+		} else if (to == TO_FOLDER) {
+			*strchr(name, '/') = 0;
+			info->more |= !note_extra(info, name, true);
+		} else
+			info->more |= !note_extra(info, unit, strchr(unit, '/') != NULL);
+	}
+	if (boots && total <= UINT32_MAX) {
+		info->bytes = total;
+		err = 0;
+	}
+
+out:
+	unzClose(uf);
 	return err;
 }
 
@@ -409,21 +658,14 @@ static int run_pass(unzFile uf, uLong entries, int pass, install *in) {
 			continue;
 		if (!name_ok(name))
 			return -EINVAL;
+		if (left_out(in, name))
+			continue;
 		err = make_paths(in, name, path, part);
 		if (err)
 			return err;
 
 		switch (pass) {
 		case PASS_PREPARE:
-			if (!in->need) {
-				char *end = strchr(path + strlen(in->apps_dir) + 1, '/');
-
-				if (!end)
-					return -EBADMSG;
-				*end = 0;
-				in->new_app = stat(path, &st) != 0;
-				*end = '/';
-			}
 			// Refuse what could not be replaced before anything changes.
 			if (!stat(path, &st)) {
 				if (S_ISDIR(st.st_mode))
@@ -435,6 +677,7 @@ static int run_pass(unzFile uf, uLong entries, int pass, install *in) {
 			unlink(part);
 			size = ((uint64_t) fi.uncompressed_size + in->cluster - 1) / in->cluster * in->cluster;
 			in->need += size;
+			in->list_size += 8 + 1 + 10 + 1 + strlen(name) + 1;
 			if (size > in->largest)
 				in->largest = size;
 			break;
@@ -443,7 +686,7 @@ static int run_pass(unzFile uf, uLong entries, int pass, install *in) {
 			// PASS_PREPARE left no .part: the ZIP has this name twice.
 			if (!stat(part, &st))
 				return -EBADMSG;
-			err = make_parents(part, strlen(in->apps_dir));
+			err = make_parents(in, part);
 			if (!err)
 				err = unpack(uf, &fi, part, in);
 			if (err)
@@ -455,23 +698,17 @@ static int run_pass(unzFile uf, uLong entries, int pass, install *in) {
 
 		case PASS_CLEAN:
 			unlink(part);
-			// Its folders, innermost first: each goes with its last file.
-			for (char *p = strrchr(part, '/'); in->new_app && p &&
-					(size_t) (p - part) > strlen(in->apps_dir); p = strrchr(part, '/')) {
-				*p = 0;
-				if (rmdir(part))
-					break;
-			}
 			break;
 		}
 	}
 	return 0;
 }
 
-int zipapp_install(const uint8_t *data, size_t data_len, const char *apps_dir,
-				   uint64_t room, uint32_t cluster, zipapp_progress progress, void *arg) {
-	install in = { .apps_dir = apps_dir, .cluster = cluster ? cluster : 1,
-				   .progress = progress, .arg = arg };
+static int run_install(const uint8_t *data, size_t data_len, const char *slug,
+		const char *apps_dir, const char *base, uint64_t room, uint32_t cluster,
+		zipapp_progress progress, void *arg) {
+	install in = { .apps_dir = apps_dir, .base = base, .slug = slug,
+				   .cluster = cluster ? cluster : 1, .progress = progress, .arg = arg };
 	unz_global_info gi;
 	unzFile uf;
 	// One that a card error stopped earlier comes first: this ZIP may be for
@@ -484,23 +721,29 @@ int zipapp_install(const uint8_t *data, size_t data_len, const char *apps_dir,
 	if (!uf)
 		return -EBADMSG;
 
-	if (unzGetGlobalInfo(uf, &gi) != UNZ_OK || gi.number_entry > ENTRIES_MAX) {
+	if (unzGetGlobalInfo(uf, &gi) != UNZ_OK ||
+			gi.number_entry > (slug ? SHOP_ENTRIES_MAX : ENTRIES_MAX)) {
 		err = -EBADMSG;
 		goto out;
 	}
-	in.list_size = sizeof(LIST_HEAD) + (gi.number_entry + 1) * LIST_LINE;
+	in.list_size = sizeof(LIST_HEAD) + 8;
 	in.buf = malloc(CHUNK);
-	in.list = malloc(in.list_size);
-	if (!in.buf || !in.list) {
+	if (!in.buf) {
 		err = -ENOMEM;
 		goto out;
 	}
-	strcpy(in.list, LIST_HEAD);
-	in.list_len = strlen(in.list);
-
-	err = run_pass(uf, gi.number_entry, PASS_PREPARE, &in);
+	err = slug ? find_kept(uf, gi.number_entry, &in) : 0;
+	if (!err)
+		err = run_pass(uf, gi.number_entry, PASS_PREPARE, &in);
 	if (err)
 		goto out;
+	in.list = malloc(in.list_size);
+	if (!in.list) {
+		err = -ENOMEM;
+		goto out;
+	}
+	strcpy(in.list, slug ? LIST_HEAD_SHOP : LIST_HEAD);
+	in.list_len = strlen(in.list);
 	// All of it beside the old files, and one more copy at a time.
 	if (in.need + in.largest > room) {
 		err = -ENOSPC;
@@ -511,14 +754,32 @@ int zipapp_install(const uint8_t *data, size_t data_len, const char *apps_dir,
 		err = write_list(&in);
 	if (err) {
 		run_pass(uf, gi.number_entry, PASS_CLEAN, &in);
+		remove_made(&in);
 		goto out;
 	}
 	in.list[in.list_len - 8] = 0;   // finish reads lines
 	err = finish(&in, in.list);
 
 out:
+	free(in.made);
+	free(in.kept);
 	free(in.list);
 	free(in.buf);
 	unzClose(uf);
 	return err;
+}
+
+int zipapp_install(const uint8_t *data, size_t data_len, const char *apps_dir,
+				   uint64_t room, uint32_t cluster, zipapp_progress progress, void *arg) {
+	return run_install(data, data_len, NULL, apps_dir, apps_dir, room, cluster, progress, arg);
+}
+
+int zipapp_shop_install(const uint8_t *data, size_t data_len, const char *slug,
+		const char *apps_dir, uint64_t room, uint32_t cluster, zipapp_progress progress,
+		void *arg) {
+	char base[PATH_SIZE];
+	int err = parent_of(apps_dir, base);
+
+	return err ? err : run_install(data, data_len, slug, apps_dir, base, room, cluster, progress,
+			arg);
 }

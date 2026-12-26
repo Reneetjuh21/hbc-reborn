@@ -134,7 +134,11 @@ void dialogs_theme_reinit (void) {
 		"wiiuse - para's Wiimote library, now integrated with libogc\n"
 		"libpng - the official PNG library\n"
 		"Mini-XML - small and efficient XML parsing library\n"
-		"FreeType - the free TrueType/OpenType font renderer\n";
+		"FreeType - the free TrueType/OpenType font renderer\n\n"
+
+		"The shop is an Open Shop Channel client. Thanks to the Open Shop Channel "
+		"Team for its library and for Repository Manager, which serves it: "
+		"oscwii.org\n";
 
 	string_about_trans = _("<YourLanguageHere> translation by <YourNickNameHere>");
 

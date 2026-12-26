@@ -46,6 +46,13 @@ EXPORT int t_install(const void *data, size_t len, const char *apps, uint64_t ro
     progress = 0;
     return zipapp_install(data, len, apps, room, cluster, add, NULL);
 }
+EXPORT int t_shop_check(const uint8_t *data, size_t len, const char *slug, char *extra, uint32_t *bytes) {
+    zipapp_shop i; int r = zipapp_shop_check(data, len, slug, &i);
+    strcpy(extra, i.extra); if (i.more) strcat(extra, " more"); *bytes = i.bytes; return r;
+}
+EXPORT int t_shop(const uint8_t *data, size_t len, const char *slug, const char *apps, uint64_t room) {
+    return zipapp_shop_install(data, len, slug, apps, room, 1, add, NULL);
+}
 EXPORT int t_recover(const char *apps) { return zipapp_recover(apps); }
 EXPORT uint32_t t_progress(void) { return progress; }
 """
@@ -84,7 +91,7 @@ ssize_t cut_write(int fd, const void *d, size_t n) {
 int cut_unlink(const char *p) { STEP(-1); return unlink(p); }
 int cut_rmdir(const char *p) { STEP(-1); return rmdir(p); }
 int cut_mkdir(const char *p, mode_t m) { STEP(-1); return mkdir(p, m); }
-int main(int argc, char **argv) {   /* APPS N FAIL [ZIP] */
+int main(int argc, char **argv) {   /* APPS N FAIL [ZIP [SLUG]] */
     static unsigned char data[1 << 20];
     int res;
     left = atoi(argv[2]); fail = atoi(argv[3]);
@@ -92,7 +99,8 @@ int main(int argc, char **argv) {   /* APPS N FAIL [ZIP] */
         FILE *f = fopen(argv[4], "rb");
         size_t n = fread(data, 1, sizeof(data), f);
         fclose(f);
-        res = zipapp_install(data, n, argv[1], UINT64_MAX, 1, NULL, NULL);
+        res = argc > 5 ? zipapp_shop_install(data, n, argv[5], argv[1], UINT64_MAX, 1, NULL, NULL) :
+                zipapp_install(data, n, argv[1], UINT64_MAX, 1, NULL, NULL);
     } else
         res = zipapp_recover(argv[1]);
     printf("%d", res);
@@ -248,10 +256,10 @@ class ZipAppTest(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(data)
 
-    def run_cut(self, at, zip_path=None, fail=0):
+    def run_cut(self, at, zip_path=None, fail=0, slug=None):
         """The result, or None when the power went."""
         done = subprocess.run([str(self.cut), str(self.apps), str(at), str(fail)] +
-                              ([str(zip_path)] if zip_path else []), capture_output=True, text=True)
+                              ([str(zip_path)] if zip_path else []) + ([slug] if slug else []), capture_output=True, text=True)
         self.assertIn(done.returncode, (0, 99), done.stderr)
         return int(done.stdout) if done.returncode == 0 else None
 
@@ -390,6 +398,109 @@ class ZipAppTest(unittest.TestCase):
         self.assertIsNone(self.check(make_zip(APP[1:])))                                  # no boot file
         self.assertIsNone(self.check(make_zip(APP + [("App/boot.elf", b"x")])))           # two
         self.assertIsNone(self.check(make_zip([("./boot.dol", b"x"), ("./a", b"x")])))    # the apps folder itself
+
+    # ---- The shop's ZIPs ----
+
+    SHOP = [("README", b"read"), ("Apps/app/boot.dol", b"new dol" * 900), ("apps/App/meta.xml", b"<app/>"),
+            ("mame/roms/x.txt", b"roms"), ("mame/cfg", b"new cfg"), ("apps/Second/boot.dol", b"second"),
+            ("__MACOSX/x", b"mac"), ("mame/empty", b"")]
+
+    def card(self):
+        root = self.apps.parent
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    def fill(self, files):
+        for p in list(self.apps.parent.iterdir()):
+            shutil.rmtree(p) if p.is_dir() else p.unlink()
+        for name, data in files.items():
+            path = self.apps.parent / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def shop_check(self, files, slug=b"App"):
+        data, extra, size = make_zip(files), ctypes.create_string_buffer(512), ctypes.c_uint32()
+        res = self.api.t_shop_check(data, ctypes.c_size_t(len(data)), slug, extra, ctypes.byref(size))
+        return res, extra.value.decode(), size.value
+
+    def shop(self, files, slug=b"App", room=UNKNOWN):
+        data = make_zip(files)
+        return self.api.t_shop(data, ctypes.c_size_t(len(data)), slug, str(self.apps).replace("\\", "/").encode(),
+                               ctypes.c_uint64(room))
+
+    def test_shop_zip(self):
+        size = sum(len(d) for n, d in self.SHOP if "MACOSX" not in n)
+        self.assertEqual(self.shop_check(self.SHOP), (0, "/README, /mame/, /apps/Second/", size))
+        self.assertEqual(self.shop_check(APP)[0], -errno.EBADMSG)
+        self.assertEqual(self.shop_check(self.SHOP, b"Other")[0], -errno.EBADMSG)   # no boot file of its own
+        self.assertEqual(self.shop_check([(f"folder number {i}/x", b"x") for i in range(40)] + self.SHOP)[1][-5:],
+                         " more")
+        self.fill({})   # not even an apps folder
+        self.assertEqual(self.shop(self.SHOP), 0)
+        want = {n.replace("Apps/app", "apps/App" if os.name == "nt" else "Apps/app"): d
+                for n, d in self.SHOP if d and "MACOSX" not in n}
+        self.assertEqual(self.card(), want)
+
+    def test_shop_keeps_what_is_not_the_apps(self):
+        mine = {"README": b"mine", "apps/Second/save": b"mine", "mame/cfg": b"old", "mame/roms/my.rom": b"mine",
+                "apps/App/save": b"mine", "apps/App/meta.xml": b"old"}
+        self.fill(mine)
+        files = [(n.replace("Apps/app", "apps/App"), d) for n, d in self.SHOP]
+        self.assertEqual(self.shop(files), 0)
+        self.assertEqual(self.card(), {**mine, "mame/cfg": b"new cfg", "mame/roms/x.txt": b"roms",
+                                       "apps/App/meta.xml": b"<app/>", "apps/App/boot.dol": b"new dol" * 900})
+
+    def test_shop_protected_places(self):
+        self.fill({"apps/x": b"x"})
+        for name in ("private/wii/title/x", "PRIVATE/x", "bootmii/ppcboot.elf", "hbc/netlog.txt", "boot.dol",
+                     "Boot.elf", "apps/zip-install.txt", "title/00000001/x", "apps", "hbc"):
+            with self.subTest(name=name):
+                files = [("apps/App/boot.dol", b"x"), (name, b"x")]
+                self.assertEqual(self.shop_check(files)[:2], (-errno.EPERM, "/" + name))
+                self.assertEqual(self.shop(files), -errno.EPERM)
+                self.assertEqual(self.card(), {"apps/x": b"x"})
+        for name in ("mame/../private/x", "../x", "/x", "a:b", "mame/.../x", "mame/x.part", "private./x", "private /x", "PRIVAT~1/x",
+                     "apps/Second./x", "x."):
+            self.assertEqual(self.shop_check([("apps/App/boot.dol", b"x"), (name, b"x")])[0], -errno.EBADMSG, name)
+        self.assertEqual(self.shop_check([("apps/App/boot.dol", b"x"), ("apps/App/a (b...) c", b"x")])[0], 0)
+
+    def test_shop_failure_leaves_no_folders(self):
+        self.fill({"mame/cfg": b"old"})
+        data = [(n.replace("Apps/app", "apps/App"), d) for n, d in self.SHOP]
+        self.assertEqual(self.shop(data + [data[2]]), -errno.EBADMSG)   # one name twice
+        self.assertEqual(self.card(), {"mame/cfg": b"old"})
+        self.assertEqual([p.name for p in self.apps.parent.iterdir()], ["mame"])
+        self.assertEqual([p.name for p in (self.apps.parent / "mame").iterdir()], ["cfg"])
+        self.assertEqual(self.shop(data, room=10), -errno.ENOSPC)
+
+    def test_shop_with_thousands_of_files(self):
+        files = [("apps/App/boot.dol", b"x")] + [(f"big/{i:05}", b"%d" % i) for i in range(4800)]
+        self.assertEqual(self.shop_check(files)[0], 0)
+        self.assertEqual(self.shop(files), 0)
+        self.assertEqual(len(self.card()), 4801)
+        self.assertEqual(self.shop_check(files + [(f"big/x{i}", b"x") for i in range(4000)])[0], -errno.EBADMSG)
+
+    @unittest.skipIf(os.name == "nt", "POSIX only")
+    def test_shop_power_cut_at_every_step(self):
+        files = [(n.replace("Apps/app", "apps/App"), d) for n, d in self.SHOP]
+        added = {n: d for n, d in files if d and "MACOSX" not in n}
+        zips = tempfile.TemporaryDirectory()
+        self.addCleanup(zips.cleanup)
+        zip_path = pathlib.Path(zips.name) / "a.zip"
+        zip_path.write_bytes(make_zip(files))
+        for old in ({"README": b"mine", "mame/cfg": b"old", "apps/App/boot.dol": b"old"}, {"apps/x": b"x"}):
+            new, ends, at = {**old, **{n: d for n, d in added.items() if n != "README" or n not in old}}, [], 0
+            while True:
+                at += 1
+                self.fill(old)
+                if self.run_cut(at, zip_path, slug="App") is not None:
+                    break
+                self.assertGreaterEqual(self.api.t_recover(str(self.apps).encode()), 0)
+                got = {n: d for n, d in self.card().items() if not n.endswith(".part")}
+                self.assertIn(got, (old, new), f"cut at {at}")
+                ends.append(got == new)
+            self.assertEqual(self.card(), new)
+            self.assertEqual(ends, sorted(ends))
+            self.assertEqual(set(ends), {False, True})
 
     def test_sizes_that_add_up_past_4_gb(self):
         data = bytearray(make_zip(APP))

@@ -25,7 +25,11 @@ bool browser_set_focus(u32 bd, u32 bh);
 void browser_reset_repeat(void);
 // Each frame, before it is drawn, also with an app's details over the list.
 void browser_frame(void);
-app_entry *browser_sel(void);
+app_entry *browser_sel(void);   // NULL also for the shop's tile
+// The first tile, which is the shop and no app, has the focus.
+bool browser_shop_selected(void);
+// No page was made yet, or it was taken away: not even the shop's tile.
+bool browser_is_empty(void);
 void browser_switch_mode(void);
 
 #endif

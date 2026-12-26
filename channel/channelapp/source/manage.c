@@ -205,8 +205,9 @@ typedef struct {
 	mutex_t mutex;
 	u32 progress;
 
-	// delete
+	// delete, and the shop's app
 	const char *dirname;
+	bool shop;
 
 	s32 err;
 } manage_zip_arg;
@@ -237,6 +238,9 @@ static s32 manage_extract_zip (manage_zip_arg *ta) {
 	dir[strlen(dir) - 1] = 0;
 	strcat(dir, app_path);
 
+	if (ta->shop)
+		return zipapp_shop_install(ta->data, ta->data_len, ta->dirname, dir, room, cluster,
+							extract_progress, ta);
 	return zipapp_install(ta->data, ta->data_len, dir, room, cluster,
 							extract_progress, ta);
 }
@@ -254,8 +258,8 @@ static void *manage_func (void *arg) {
 	return NULL;
 }
 
-s32 manage_run(view *sub_view, const char *dirname,
-				u8 *data, u32 data_len, u32 bytes) {
+static s32 run(view *sub_view, const char *dirname,
+				u8 *data, u32 data_len, u32 bytes, bool shop) {
 	s32 res;
 	u32 progress = 0;
 	char caption[PATH_MAX];
@@ -275,6 +279,7 @@ s32 manage_run(view *sub_view, const char *dirname,
 	ta.data_len = data_len;
 	ta.progress = 0;
 	ta.dirname = dirname;
+	ta.shop = shop;
 
 	ta.extract = data != NULL;
 
@@ -338,3 +343,13 @@ s32 manage_run(view *sub_view, const char *dirname,
 }
 
 
+
+s32 manage_run(view *sub_view, const char *dirname,
+				u8 *data, u32 data_len, u32 bytes) {
+	return run(sub_view, dirname, data, data_len, bytes, false);
+}
+
+s32 manage_run_shop(view *sub_view, const char *dirname,
+				u8 *data, u32 data_len, u32 bytes) {
+	return run(sub_view, dirname, data, data_len, bytes, true);
+}
