@@ -134,8 +134,8 @@ still hold a pending reload back, so a folder's upload reloads once.
 upload: `seq` counts uploads from 1, `result` is `launched`, `installed` (a
 ZIP app; `text` is its folder), `theme`, `declined` (a ZIP nobody agreed to)
 or `error`, with `error` a code (`read`, `receive`, `uncompress`,
-`out_of_memory`, `bad_zip`, `not_wii_app`, `extract`) and `text` the message
-HBC showed; `ago_ms` is its age. `hbc.py send` and `run` read `seq` before
+`out_of_memory`, `bad_zip`, `not_wii_app`, `extract`, `no_space`) and `text` the
+message HBC showed; `ago_ms` is its age. `hbc.py send` and `run` read `seq` before
 an upload and wait for the next result, so they fail at once with HBC's
 reason instead of waiting.
 

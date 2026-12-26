@@ -599,6 +599,10 @@ static int unzlocal_GetCurrentFileInfoInternal (unzFile file, unz_file_info *pfi
         err=UNZ_ERRNO;
 
     lSeek+=file_info.size_filename;
+    /* HBC: a name that does not fit used to come back cut off and without its
+       NUL, and every caller treats it as a string. No caller wants part of one. */
+    if ((err==UNZ_OK) && (szFileName!=NULL) && (file_info.size_filename>=fileNameBufferSize))
+        err=UNZ_BADZIPFILE;
     if ((err==UNZ_OK) && (szFileName!=NULL))
     {
         uLong uSizeRead ;

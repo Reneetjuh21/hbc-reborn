@@ -866,7 +866,7 @@ void main_real(void) {
 					continue;
 
 				browser_gen_view(BA_REMOVE, NULL);
-				if (!manage_run(v_current, app_sel->dirname, NULL, 0, 0)) {
+				if (manage_run(v_current, app_sel->dirname, NULL, 0, 0)) {
 					sprintf(charbuf, text_error_delete, app_sel->dirname);
 					show_message(v_current, DLGMT_ERROR, DLGB_OK, charbuf, 0);
 				} else {

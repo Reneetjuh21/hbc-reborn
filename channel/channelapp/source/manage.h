@@ -8,10 +8,11 @@
 s32 dir_exists(char *dirname);
 
 bool manage_is_zip(const u8 *data);
-bool manage_check_zip_app(u8 *data, u32 data_len, char *dirname, u32 *bytes);
 bool manage_check_zip_theme(u8 *data, u32 data_len);
 
-bool manage_run(view *sub_view, const char *dirname,
+// Installs the ZIP in data (zipapp.h), or with none deletes the app dirname.
+// 0, or negative; an install says why with -errno.
+s32 manage_run(view *sub_view, const char *dirname,
 				u8 *data, u32 data_len, u32 bytes);
 
 #endif

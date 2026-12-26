@@ -19,6 +19,7 @@
 #include "appentry.h"
 #include "apprun.h"
 #include "manage.h"
+#include "zipapp.h"
 #include "dialogs.h"
 #include "i18n.h"
 #include "panic.h"
@@ -1236,11 +1237,14 @@ void loader_load(loader_result *result, view *sub_view, app_entry *entry) {
 	if (manage_is_zip(ta.data)) {
 		gprintf("we got a .zip\n");
 
-		if (manage_check_zip_app(ta.data, ta.data_len, result->dirname,
-									&result->bytes))
+		uint32_t bytes;
+
+		if (zipapp_check(ta.data, ta.data_len, result->dirname, &bytes)) {
+			result->bytes = bytes;
 			result->type = LT_ZIP_APP;
-		else if (manage_check_zip_theme(ta.data, ta.data_len))
+		} else if (manage_check_zip_theme(ta.data, ta.data_len)) {
 			result->type = LT_ZIP_THEME;
+		}
 
 		if (result->type == LT_UNKNOWN) {
 			blob_free(ta.data);
@@ -1340,7 +1344,9 @@ bool loader_handle_zip_app(loader_result *result, view *sub_view) {
 		return false;
 	}
 
-	strcat(buf2, ":/");
+	strcat(buf2, ":");
+	strcat(buf2, app_path);
+	strcat(buf2, "/");
 	strcat(buf2, result->dirname);
 	if (dir_exists(buf2)) {
 		strcat(buf, "\n\n");
@@ -1359,9 +1365,16 @@ bool loader_handle_zip_app(loader_result *result, view *sub_view) {
 		return false;
 	}
 
-	if (!manage_run(sub_view, result->dirname, result->data,
-					result->data_len, result->bytes)) {
-		ld_error (result, sub_view, "extract", text_err_extract_zip);
+	s32 err = manage_run(sub_view, result->dirname, result->data,
+					result->data_len, result->bytes);
+
+	if (err) {
+		hlog("ZIP install of %s failed: %d\n", result->dirname, (int) err);
+		if (err == -ENOSPC)
+			ld_error (result, sub_view, "no_space",
+						_("Not enough free space to extract the ZIP file"));
+		else
+			ld_error (result, sub_view, "extract", text_err_extract_zip);
 		blob_free(result->data);
 		return false;
 	}

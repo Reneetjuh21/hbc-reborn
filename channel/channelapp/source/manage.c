@@ -1,6 +1,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/dir.h>
+#include <sys/statvfs.h>
 #include <string.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -16,7 +17,7 @@
 #include "unzip.h"
 #include "dialogs.h"
 #include "i18n.h"
-#include "panic.h"
+#include "zipapp.h"
 
 #include "manage.h"
 
@@ -32,43 +33,6 @@ s32 dir_exists(char *dirname) {
 	gprintf("'%s' exists, but is no directory\n", dirname);
 
 	return -1;
-}
-
-static s32 mkdir_hier(char *dirname) {
-	char dir[PATH_MAX];
-	size_t i;
-	s32 res;
-
-	strcpy(dir, dirname);
-
-	if (dir[strlen(dir) - 1] != '/')
-		strcat(dir, "/");
-
-	i = 1;
-	while (dir[i]) {
-		if (dir[i] == '/') {
-			dir[i] = 0;
-
-			res = dir_exists(dir);
-
-			if (res < 0)
-				return res;
-
-			if (!res) {
-				gprintf("mkdir '%s'\n", dir);
-				if (mkdir(dir, 0755)) {
-					gprintf("mkdir failed: %d\n", errno);
-					return -1;
-				}
-			}
-
-			dir[i] = '/';
-		}
-
-		i++;
-	}
-
-	return 0;
 }
 
 static s32 rmdir_hier_iter(const char *dirname) {
@@ -136,109 +100,6 @@ static s32 rmdir_hier(const char *dirname) {
 
 bool manage_is_zip(const u8 *data) {
 	return memcmp(data, "PK\x03\x04", 4) == 0;
-}
-
-bool manage_check_zip_app(u8 *data, u32 data_len, char *dirname, u32 *bytes) {
-	unzFile uf;
-	int res, i;
-	bool ret = false;
-	unz_global_info gi;
-
-	uf = unzOpen(data, data_len);
-	if (!uf) {
-		gprintf("unzOpen failed\n");
-		return false;
-	}
-
-	res = unzGetGlobalInfo (uf, &gi);
-	if (res != UNZ_OK) {
-		gprintf("unzGetGlobalInfo failed: %d\n", res);
-		goto error;
-	}
-
-	if ((gi.number_entry < 2) || (gi.number_entry > 1024)) {
-		gprintf("invalid file count\n");
-		goto error;
-	}
-
-	char filename[256];
-	unz_file_info fi;
-	u8 got_elf = 0;
-	u8 got_dol = 0;
-	u8 got_theme = 0;
-
-	dirname[0] = 0;
-	*bytes = 0;
-
-	for (i = 0; i < gi.number_entry; ++i) {
-		res = unzGetCurrentFileInfo(uf, &fi, filename, sizeof(filename) ,NULL, 0, NULL, 0);
-		if (res != UNZ_OK) {
-			gprintf("unzGetCurrentFileInfo failed: %d\n", res);
-			goto error;
-		}
-
-		gprintf("found '%s' %lu -> %lu\n", filename, fi.compressed_size, fi.uncompressed_size);
-
-		if (filename[0] == '/' || strchr(filename, '\\') || strchr(filename, ':') ||
-				strstr(filename, "..")) {
-			gprintf("invalid char in filename\n");
-			goto error;
-		}
-
-		if (fi.flag & 1) {
-			gprintf("encrypted entry\n");
-			goto error;
-		}
-
-		if (fi.uncompressed_size > 0) {
-			*bytes += fi.uncompressed_size;
-
-			if (!dirname[0]) {
-				char *p = strchr(filename, '/');
-				if (p) {
-					strncpy(dirname, filename, p - filename + 1);
-					dirname[p - filename + 1] = 0;
-
-					gprintf("dirname='%s'\n", dirname);
-				} else {
-					gprintf("missing pathname\n");
-					goto error;
-				}
-			} else {
-				if (strncmp(filename, dirname, strlen(dirname))) {
-					gprintf("additional pathname\n");
-					goto error;
-				}
-			}
-
-			if (!strcasecmp(filename + strlen(dirname), app_fn_boot_elf))
-				got_elf = 1;
-			else if (!strcasecmp(filename + strlen(dirname), app_fn_boot_dol))
-				got_dol = 1;
-			else if (!strcasecmp(filename + strlen(dirname), app_fn_theme))
-				got_theme = 1;
-		}
-
-		if (i != gi.number_entry - 1) {
-			res = unzGoToNextFile(uf);
-			if (res != UNZ_OK) {
-				gprintf("unzGoToNextFile failed: %d\n", res);
-				goto error;
-			}
-		}
-	}
-
-	if (strlen(dirname) && ((got_elf + got_dol + got_theme) == 1)) {
-		ret = true;
-		dirname[strlen(dirname) - 1] = 0;
-	}
-
-error:
-	res = unzClose(uf);
-	if (res)
-		gprintf("unzClose failed: %d\n", res);
-
-	return ret;
 }
 
 bool manage_check_zip_theme(u8 *data, u32 data_len) {
@@ -328,123 +189,6 @@ error:
 	return ret;
 }
 
-static bool manage_extract_zip(u8 *data, u32 data_len,
-								mutex_t *mutex, u32 *progress) {
-	unzFile uf;
-	int res, i;
-	bool ret = false;
-	unz_global_info gi;
-	u8 *buf = NULL;
-
-	uf = unzOpen(data, data_len);
-	if (!uf) {
-		gprintf("unzOpen failed\n");
-		return false;
-	}
-
-	res = unzGetGlobalInfo (uf, &gi);
-	if (res != UNZ_OK) {
-		gprintf("unzGetGlobalInfo failed: %d\n", res);
-		goto error;
-	}
-
-	unz_file_info fi;
-	char filename[256];
-	char sd_filename[PATH_MAX];
-	char *p;
-	int fd;
-	
-	buf = (u8 *) pmalloc(8 * 1024);
-
-	for (i = 0; i < gi.number_entry; ++i) {
-		res = unzGetCurrentFileInfo(uf, &fi, filename, sizeof(filename) ,NULL, 0, NULL, 0);
-		if (res != UNZ_OK) {
-			gprintf("unzGetCurrentFileInfo failed: %d\n", res);
-			goto error;
-		}
-
-		gprintf("extracting '%s' %lu -> %lu\n", filename, fi.compressed_size, fi.uncompressed_size);
-
-		if (fi.uncompressed_size > 0) {
-			res = unzOpenCurrentFile(uf);
-			if (res != UNZ_OK) {
-				gprintf("unzOpenCurrentFile failed: %d\n", res);
-				goto error;
-			}
-
-			sprintf(sd_filename, "%s/%s", app_path, filename);
-
-			p = strrchr(sd_filename, '/');
-			if (!p) {
-				gprintf("invalid path: %s\n", sd_filename);
-				goto error;
-			}
-
-			*p = 0;
-			res = mkdir_hier(sd_filename);
-			if (res) {
-				gprintf("mkdir_hier failed: %d\n", res);
-				goto error;
-			}
-			*p = '/';
-
-			fd = open(sd_filename, O_CREAT|O_WRONLY|O_TRUNC);
-			if (fd < 0) {
-				gprintf("error opening file: %d\n", fd);
-				goto error;
-			}
-
-			do {
-				res = unzReadCurrentFile(uf, buf, 8 * 1024);
-
-				if (res < 0) {
-					gprintf("unzReadCurrentFile failed: %d\n", res);
-					break;
-				}
-
-				if (res > 0) {
-					if (res != write(fd, buf, res)) {
-						gprintf("short write");
-						res = -1;
-						break;
-					}
-
-					LWP_MutexLock (*mutex);
-					*progress += res;
-					LWP_MutexUnlock (*mutex);
-				}
-			} while (res > 0);
-
-			close(fd);
-			unzCloseCurrentFile(uf);
-
-			if (res < 0) {
-				gprintf("error extracting file: %d\n", res);
-				goto error;
-			}
-		}
-
-		if (i != gi.number_entry - 1) {
-			res = unzGoToNextFile(uf);
-			if (res != UNZ_OK) {
-				gprintf("unzGoToNextFile failed: %d\n", res);
-				goto error;
-			}
-		}
-	}
-
-	ret = true;
-
-error:
-	free(buf);
-
-	res = unzClose(uf);
-	if (res)
-		gprintf("unzClose failed: %d\n", res);
-
-	return ret;
-}
-
 static lwpq_t manage_queue;
 static lwp_t manage_thread;
 static u8 manage_stack[MANAGE_THREAD_STACKSIZE] ATTRIBUTE_ALIGN (32);
@@ -463,23 +207,53 @@ typedef struct {
 	// delete
 	const char *dirname;
 
-	bool success;
+	s32 err;
 } manage_zip_arg;
+
+static void extract_progress (void *arg, uint32_t bytes) {
+	manage_zip_arg *ta = (manage_zip_arg *) arg;
+
+	LWP_MutexLock (ta->mutex);
+	ta->progress += bytes;
+	LWP_MutexUnlock (ta->mutex);
+}
+
+static s32 manage_extract_zip (manage_zip_arg *ta) {
+	char dir[32];
+	struct statvfs v;
+	u64 room = UINT64_MAX;
+	u32 cluster = 1;
+
+	if (!app_entry_get_path(dir))
+		return -ENODEV;
+	strcat(dir, ":/");
+	// Here, not before the question: counting the free space of a big card
+	// can take a while. Unknown: the writes themselves say.
+	if (!statvfs(dir, &v) && v.f_frsize) {
+		room = (u64) v.f_bavail * v.f_frsize;
+		cluster = v.f_frsize;
+	}
+	dir[strlen(dir) - 1] = 0;
+	strcat(dir, app_path);
+
+	return zipapp_install(ta->data, ta->data_len, dir, room, cluster,
+							extract_progress, ta);
+}
 
 static void *manage_func (void *arg) {
 	manage_zip_arg *ta = (manage_zip_arg *) arg;
 
 	if (ta->extract)
-		ta->success = manage_extract_zip(ta->data, ta->data_len, &ta->mutex, &ta->progress);
+		ta->err = manage_extract_zip(ta);
 	else
-		ta->success = 0 == rmdir_hier(ta->dirname); 
+		ta->err = rmdir_hier(ta->dirname);
 
 	ta->running = false;
 
 	return NULL;
 }
 
-bool manage_run(view *sub_view, const char *dirname,
+s32 manage_run(view *sub_view, const char *dirname,
 				u8 *data, u32 data_len, u32 bytes) {
 	s32 res;
 	u32 progress = 0;
@@ -492,7 +266,7 @@ bool manage_run(view *sub_view, const char *dirname,
 	res = LWP_MutexInit(&ta.mutex, false);
 	if (res) {
 		gprintf ("error creating mutex: %d\n", res);
-		return false;
+		return -ENOMEM;
 	}
 
 	ta.running = true;
@@ -511,7 +285,7 @@ bool manage_run(view *sub_view, const char *dirname,
 	if (res) {
 		gprintf ("error creating thread: %d\n", res);
 		LWP_CloseQueue(manage_queue);
-		return false;
+		return -ENOMEM;
 	}
 
 	const char *text;
@@ -557,7 +331,7 @@ bool manage_run(view *sub_view, const char *dirname,
 
 	LWP_MutexDestroy(ta.mutex);
 
-	return ta.success;
+	return ta.err;
 }
 
 
