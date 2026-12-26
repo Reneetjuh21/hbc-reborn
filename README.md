@@ -81,6 +81,7 @@ README has a quick start, the API, and what it changes on the Wii.
 | [hbc_agent](sdk/hbc_agent/README.md) | HBC's tools inside your running app: `hbc.py` file commands, status and restart, crash reports, a HOME overlay |
 | [wiispk](sdk/wiispk/README.md) | Clean Wii Remote speaker sound (HBC's HOME menu uses it) |
 | [mboard](sdk/mboard/README.md) | Message Board posts, mail to other Wiis, the Address Book, the play history (HBC's play log is its writer) |
+| [wc24](sdk/wc24/README.md) | What WiiConnect24 is set up for: WiiLink, Nintendo's old servers, or your own |
 | [slotled](sdk/slotled/README.md) | The disc-slot light: levels, effects, IOS patterns, the saved setting |
 | [mii](sdk/mii/README.md) | Miis: read, make, edit and draw them, the Mii database, a Remote's Miis |
 | [usbguard](sdk/usbguard/README.md) | Survive a stuck USB drive: guarded calls, mounts and IOS reloads, a warning, the software unplug (HBC's start-up uses it) |

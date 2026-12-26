@@ -108,7 +108,8 @@ figure would count the gap between MEM1 and MEM2), `tcp_stack_used` is the
 loader thread's stack high-water mark, `init_ms` is the time from HBC's
 `main()` to its menu, and `scan_ms` is the last full app scan. `net_starts`
 counts the times the network came up since HBC started (HOME > HBC > Restart
-network adds one). `transfer_style` is how this start shows a file name too
+network adds one). `wc24` is what WiiConnect24
+is set up for ([sdk/wc24](../sdk/wc24/README.md)), without the Wii number. `transfer_style` is how this start shows a file name too
 long for the on-screen transfer line: `scroll`, `bounce` or `truncate`,
 picked at random; `HBCT` with the name in header bytes 4-15 forces one until
 HBC restarts (`hbc.py transfer-style`). `net_hang` is what a network cleanup

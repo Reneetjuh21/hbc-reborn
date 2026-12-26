@@ -32,6 +32,7 @@
 #include "panic.h"
 #include "title.h"
 #include "xml.h"
+#include "bootlog.h"
 
 #include "home.h"
 
@@ -46,6 +47,8 @@
 static char version_text[32];
 static char ios_text[32];
 static char network_text[40];
+static char wc24_text[40];
+static wc24_status wc24;
 
 // What the user picked, for main() to carry out once the overlay is closed.
 static volatile home_action picked;
@@ -75,6 +78,7 @@ static hbc_agent_item hbc_items[] = {
 	{ "Version", version_text, NULL, NULL, 0 },
 	{ "IOS", ios_text, NULL, NULL, 0 },
 	{ "Network", network_text, NULL, NULL, 0 },
+	{ "WiiConnect24", wc24_text, NULL, NULL, 0 },
 	{ "New versions", PROJECT_URL, NULL, NULL, 0 },
 	{ "About", NULL, pick, (void *) HOME_ABOUT, HBC_AGENT_ITEM_CLOSE },
 	{ "Launch BootMii", NULL, pick, (void *) HOME_BOOTMII, HBC_AGENT_ITEM_CLOSE },
@@ -84,7 +88,7 @@ static hbc_agent_item hbc_items[] = {
 	{ "Save Mii faces", NULL, save_mii_faces, NULL, 0 },
 	{ "Mii playground", NULL, pick, (void *) HOME_PLAYGROUND, HBC_AGENT_ITEM_CLOSE },
 };
-#define BOOTMII_ITEM 5
+#define BOOTMII_ITEM 6
 
 // ---- Exit and DEV hooks --------------------------------------------------
 
@@ -224,6 +228,10 @@ void home_init(void) {
 #endif
 	hbc_agent_init(&cfg);
 
+	// Read once: only the Wii Menu and a patcher change it, not while HBC runs.
+	BOOTLOG("WiiConnect24 settings", wc24_read_status(&wc24));
+	wc24_describe(&wc24, wc24_text, sizeof(wc24_text));
+
 	if (!bootmii_is_installed(TITLEID_BOOTMII))
 		hbc_items[BOOTMII_ITEM].flags |= HBC_AGENT_ITEM_DISABLED;
 
@@ -231,6 +239,10 @@ void home_init(void) {
 	// agent's default, Shot, which saves the frame to sd:/screenshots.
 	hbc_agent_set_slot_menu(0, "HBC", "The Homebrew Channel", hbc_items,
 							sizeof(hbc_items) / sizeof(hbc_items[0]));
+}
+
+const wc24_status *home_wc24(void) {
+	return &wc24;
 }
 
 bool home_requested(u32 buttons_down, u32 buttons_held) {

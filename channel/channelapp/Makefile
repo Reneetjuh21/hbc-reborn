@@ -33,11 +33,14 @@ MBOARD = ../../sdk/mboard
 MII = ../../sdk/mii
 # The stuck-USB guard (usbstart.c's start-up check, unplug and replug check).
 USBGUARD = ../../sdk/usbguard
+# What WiiConnect24 is set up for (source/home.c).
+WC24 = ../../sdk/wc24
 
 DIR_INCLUDES = $(DIR_BUILD) \
 		$(MBOARD) \
 		$(MII) \
 		$(USBGUARD) \
+		$(WC24) \
 		$(DEVKITPRO)/libogc/include \
 		$(DEVKITPRO)/portlibs/ppc/include \
 		$(DEVKITPRO)/portlibs/ppc/include/freetype2
@@ -98,7 +101,7 @@ FILES_PO_MRG = $(FILES_PO:$(DIR_I18N)/%.po=$(DIR_I18N)/merge/%.po)
 FILES_SRC = $(wildcard $(DIR_SRC)/*.c)
 FILES_SRC_OBJ = $(FILES_SRC:$(DIR_SRC)/%.c=$(DIR_BUILD)/%.o) $(DIR_BUILD)/mboard.o \
 		$(DIR_BUILD)/mii.o $(DIR_BUILD)/miidraw.o $(DIR_BUILD)/miibody.o $(DIR_BUILD)/miifx.o \
-		$(DIR_BUILD)/usbguard.o $(DIR_BUILD)/$(TARGET_STUB)_bin.o $(BANNER_OBJ) \
+		$(DIR_BUILD)/usbguard.o $(DIR_BUILD)/wc24.o $(DIR_BUILD)/$(TARGET_STUB)_bin.o $(BANNER_OBJ) \
 		$(FILES_PNG_OBJ) $(FILES_MO_OBJ) $(FILES_TTF_OBJ)
 
 FILES_CHAN = $(DIR_CHAN)/nandloader.S
@@ -246,6 +249,10 @@ $(DIR_BUILD)/%.o: $(DIR_SRC)/%.c
 $(DIR_BUILD)/mboard.o: $(MBOARD)/mboard.c
 	@echo $(@F)
 	@$(CC) $(CFLAGS) -DMBOARD_NO_OGC -MMD -MP -MF $(@:%.o=%.d) -c $< -o $@
+
+$(DIR_BUILD)/wc24.o: $(WC24)/wc24.c
+	@echo $(@F)
+	@$(CC) $(CFLAGS) -MMD -MP -MF $(@:%.o=%.d) -c $< -o $@
 
 $(DIR_BUILD)/mii.o: $(MII)/mii.c
 	@echo $(@F)

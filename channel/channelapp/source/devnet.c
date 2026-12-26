@@ -34,6 +34,7 @@
 #include "controls.h"
 #include "tcp.h"
 #include "zmem.h"
+#include "home.h"
 #include "usbmsd.h"
 #include "view.h"
 #include "xml.h"
@@ -289,6 +290,16 @@ static s32 status_json(char *buf, size_t size) {
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"transfer_style\":\"%s\"", view_transfer_style()));
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"net_hang\":\"%s\"",
 			settings.net_hang_reload ? "reload" : "wait"));
+	{
+		// Not the Wii number: it is the owner's address.
+		const wc24_status *wc = home_wc24();
+		char text[96];
+
+		n = grow(n, size, snprintf(buf + n, size - n, ",\"wc24\":{\"text\":\"%s\",\"result\":%d,"
+				"\"backup\":%s,\"stage\":%u,\"domain\":\"%s\",\"enabled\":%d,\"standby\":%d}",
+				wc24_describe(wc, text, sizeof(text)), wc->result, wc->from_backup ? "true" : "false",
+				(unsigned) wc->config.stage, wc->config.domain, wc->enabled, wc->standby));
+	}
 	// The Wii's clock, the one file times (op L, S) come from.
 	n = grow(n, size, snprintf(buf + n, size - n, ",\"time\":%lld", (long long) time(NULL)));
 	// Since HBC started, as an agent's HBCS says: hbc.py send tells a new
