@@ -140,6 +140,8 @@ Carried over from the 1.1.x review and not re-checked since; some may be done.
 
 | Version | Sections | Range |
 | --- | --- | --- |
+| [1.17](history/1.17.md) | 1 | 1.17.0 |
+| [1.16](history/1.16.md) | 7 | 1.16.0 to 1.16.4 |
 | [1.15](history/1.15.md) | 13 | 1.15.0 to 1.15.12 |
 | [1.14](history/1.14.md) | 17 | 1.14.0 to 1.14.31 |
 | [1.13](history/1.13.md) | 2 | 1.13.0 |

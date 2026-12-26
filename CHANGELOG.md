@@ -3,6 +3,10 @@
 One line per version, from the commit that set it. Findings, measurements and hardware
 results for each version are in [docs/history/](docs/history/).
 
+## 1.17 ([details](docs/history/1.17.md))
+
+- **1.17.0** (2026-12-26): release; a shop for apps from the Open Shop Channel: browse, search, install and update
+
 ## 1.16 ([details](docs/history/1.16.md))
 
 - **1.16.4** (2026-12-26): a Shop tile: browse, search, install and update apps from the Open Shop Channel, with the number of updates on the tile (Options > App updates); why the network did not start is kept in `/hbc/netlog.txt`
