@@ -11,6 +11,8 @@ s32 tcp_listen (u16 port, s32 backlog);
 bool tcp_read (s32 s, u8 *buffer, u32 length, const mutex_t *mutex, u32 *progress);
 bool tcp_read_timeout (s32 s, u8 *buffer, u32 length, const mutex_t *mutex,
 					   u32 *progress, s32 timeout_ms);
+// Waits up to ms for data (or a close) on s; may return early.
+void tcp_wait_readable (s32 s, s32 ms);
 bool tcp_write (s32 s, const u8 *buffer, u32 length, const mutex_t *mutex,
 				u32 *progress);
 void tcp_close (s32 s);

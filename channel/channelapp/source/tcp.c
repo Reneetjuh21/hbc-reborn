@@ -226,6 +226,10 @@ static u32 tcp_wait (s32 s, u32 events, s32 ms) {
 	return sd.revents;
 }
 
+void tcp_wait_readable (s32 s, s32 ms) {
+	tcp_wait (s, TCP_POLLIN, ms);
+}
+
 // Reads exactly length bytes. Fails on a timeout (no progress for
 // timeout_ms), an error, or end of stream. On IOS a read of 0 bytes means
 // the peer closed the connection, while an open connection with no data

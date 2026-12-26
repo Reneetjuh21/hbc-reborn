@@ -28,6 +28,7 @@
 #include "netinit.h"
 #include "netrecovery.h"
 #include "devfile.h"
+#include "devkeep.h"
 #include "devnet.h"
 #include "bootlog.h"
 #include "usbstart.h"
@@ -440,8 +441,19 @@ static void * ld_tcp_func (void *arg) {
 				continue;
 			}
 
-			if (devnet_handle(sn, buf, sa.sin_addr.s_addr)) {
-				tcp_close(sn);
+			bool keep;
+
+			if (devnet_handle(sn, buf, sa.sin_addr.s_addr, &keep)) {
+				int next = DEVKEEP_CLOSE;
+				u32 served = 1;
+
+				while (keep && (next = devkeep_next(sn, buf, served++,
+						loader_tcp_may_wait)) == DEVKEEP_NEXT)
+					devnet_handle(sn, buf, sa.sin_addr.s_addr, &keep);
+				if (next == DEVKEEP_DROP)
+					net_close(sn);
+				else
+					tcp_close(sn);
 				continue;
 			}
 
@@ -542,6 +554,10 @@ void loader_init (void) {
 	if (res) {
 		gprintf ("error creating thread: %d\n", res);
 	}
+}
+
+bool loader_tcp_may_wait (void) {
+	return !tcp_stop && !tcp_restart;
 }
 
 bool loader_deinit (void) {

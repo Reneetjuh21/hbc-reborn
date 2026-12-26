@@ -131,8 +131,9 @@ HBC listened with a backlog of 3. Its network thread accepts only when the UI
 loop signals it (`loader_signal_threads`, loader.c), once per frame:
 - Popups such as `show_message_timed`, the options dialog, the receive
   progress and the Mii pickers do signal it.
-- The progress loops in manage.c and update.c, and the fades, do not, so no
-  connection is accepted while they run.
+- The progress loop in update.c and the fades do not, so no connection is
+  accepted while they run. (manage.c, ZIP installs and deletes, does since
+  protocol 10.)
 
 This is HBC's own design, not IOS's, but it decides how hard the stack is
 pushed. It explains slow answers while a popup is up (about 1 s per request);

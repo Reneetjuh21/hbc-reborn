@@ -18,6 +18,7 @@
 #include "dialogs.h"
 #include "i18n.h"
 #include "zipapp.h"
+#include "loader.h"
 
 #include "manage.h"
 
@@ -317,6 +318,8 @@ s32 manage_run(view *sub_view, const char *dirname,
 			view_throbber_tickle();
 
 		view_plot(v, DIALOG_MASK_COLOR, NULL, NULL, NULL);
+		// As during a receive: status and HBCW are answered meanwhile.
+		loader_signal_threads();
 	}
 
 	if (data) {
