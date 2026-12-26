@@ -5,6 +5,7 @@ results for each version are in [docs/history/](docs/history/).
 
 ## 1.16 ([details](docs/history/1.16.md))
 
+- **1.16.4** (2026-12-26): a Shop tile: browse, search, install and update apps from the Open Shop Channel, with the number of updates on the tile (Options > App updates); why the network did not start is kept in `/hbc/netlog.txt`
 - **1.16.3** (2026-12-26): the app grid fills the screen, shows names and is the default (2 for the list); every app of a large upload shows up, not only 8; HOME > HBC shows what WiiConnect24 is set up for (sdk/wc24)
 - **1.16.2** (2026-12-26): a ZIP install that fails or loses power leaves the app whole; cut transfers continue (protocol 10); damaged icons and ELFs are refused; the network is closed properly when an app with the log exits, so the next one gets it; the old updater makes way for this project's address
 - **1.16.1** (2026-11-10): the Updated badge clears and fades in from the button's top edge; the start-up call log fits; the agent takes its big buffers only when used
