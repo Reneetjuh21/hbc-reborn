@@ -33,6 +33,7 @@ dkp-pacman -S wii-dev ppc-zlib ppc-libpng ppc-mxml ppc-freetype ppc-bzip2 ppc-br
 | Tool | Needed for | Windows (devkitPro MSYS2) | Debian/Ubuntu | macOS (Homebrew) |
 | --- | --- | --- | --- | --- |
 | C compiler, zlib | WiiPAX, banner tools, host `wiiload`, tests | `pacman -S gcc zlib-devel` | `apt install build-essential zlib1g-dev` | Xcode command-line tools |
+| libpng (optional) | `tests/host/test_tex.py`, which skips without it | `pacman -S libpng-devel` | `apt install libpng-dev` | `brew install libpng` |
 | `xxd` | WiiPAX stub embedding | `pacman -S vim` | `apt install xxd` | included |
 | `msgfmt` | translations | included | `apt install gettext` | `brew install gettext` |
 | Python 3.10+ | banner, WAD packaging, tools, tests | [python.org](https://www.python.org/) | `apt install python3-venv` | `brew install python` |
