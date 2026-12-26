@@ -346,6 +346,8 @@ static void wiiload_name(char *out, size_t size, const loader_result *ld) {
 		strlcpy(out, "Wiiload", size);
 }
 
+#define APP_CHANGES_PER_FRAME 8
+
 static void load_text(void)
 {
 	text_delete = _("Do you really want to delete this application?");
@@ -533,11 +535,13 @@ void main_real(void) {
 			char changed[64], sel[64] = "";
 			app_entry *added = NULL;
 			bool reload = false;
+			int taken = 0;
 
 			// While a scan runs the changes stay queued: app_entry_add would
 			// block the UI until it ends and could add an app the scan adds too.
-			// They are taken on a frame after it.
-			while (!app_entry_is_loading() &&
+			// They are taken on a frame after it. A few per frame: each is read
+			// from the card here, and a hundred at once would freeze the menu.
+			while (taken++ < APP_CHANGES_PER_FRAME && !app_entry_is_loading() &&
 					devnet_take_app_change(changed, sizeof(changed))) {
 				if (!reload) {
 					app_sel = browser_sel();

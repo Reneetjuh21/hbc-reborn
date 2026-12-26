@@ -35,6 +35,7 @@
 #include "tcp.h"
 #include "zmem.h"
 #include "home.h"
+#include "changeq.h"
 #include "usbmsd.h"
 #include "view.h"
 #include "xml.h"
@@ -71,9 +72,7 @@ static hbc_lastlog_block lastlog;
 static bool have_lastlog;
 
 // App folders changed by file requests, for the menu to reload.
-#define CHANGES 8
-static char changes[CHANGES][64];
-static u32 change_count;
+static changeq changes;
 static u64 change_last;
 #define CHANGE_QUIET_MS 1000
 // A file request is running: its change is not noted until it ends, so a
@@ -343,9 +342,10 @@ static void note_app_change(const char *path) {
 	bool mounted[DEVICE_COUNT];
 	int active = app_entry_get_status(mounted);
 	const char *p, *name;
-	char dirname[64];
+	changeq_node *n;
 	size_t len;
-	u32 level, i;
+	u32 level;
+	bool kept;
 
 	if (active < 0 || active >= DEVICE_COUNT)
 		return;
@@ -363,7 +363,7 @@ static void note_app_change(const char *path) {
 	name = path + len + 7;
 	p = strchr(name, '/');
 	len = p ? (size_t) (p - name) : strlen(name);
-	if (!len || len >= sizeof(dirname))
+	if (!len || len >= sizeof(n->name))
 		return;
 	// A file deeper in the folder, or one the list does not show, changes
 	// nothing there (an app's own data, a save).
@@ -372,16 +372,19 @@ static void note_app_change(const char *path) {
 			 strcasecmp(p + 1, app_fn_meta) && strcasecmp(p + 1, app_fn_icon) &&
 			 strcasecmp(p + 1, app_fn_theme))))
 		return;
-	memcpy(dirname, name, len);
-	dirname[len] = 0;
+	n = malloc(sizeof(*n));
+	if (!n) {
+		hlog("Apps: no memory to note a changed app\n");
+		return;
+	}
+	memcpy(n->name, name, len);
+	n->name[len] = 0;
 
 	_CPU_ISR_Disable(level);
-	for (i = 0; i < change_count; ++i)
-		if (!strcasecmp(changes[i], dirname))
-			break;
-	if (i == change_count && change_count < CHANGES)
-		strcpy(changes[change_count++], dirname);
+	kept = changeq_add(&changes, n);
 	_CPU_ISR_Restore(level);
+	if (!kept)
+		free(n);
 }
 
 void devnet_note_app_list(bool reload) {
@@ -414,19 +417,19 @@ void devnet_note_app_list(bool reload) {
 }
 
 bool devnet_take_app_change(char *dirname, size_t size) {
-	bool found = false;
+	changeq_node *n = NULL;
 	u32 level;
 
 	_CPU_ISR_Disable(level);
-	if (change_count && !file_request_open &&
-			ticks_to_millisecs(diff_ticks(change_last, gettime())) >= CHANGE_QUIET_MS) {
-		strncpy(dirname, changes[0], size - 1);
-		dirname[size - 1] = 0;
-		memmove(changes[0], changes[1], --change_count * sizeof(changes[0]));
-		found = true;
-	}
+	if (changes.first && !file_request_open &&
+			ticks_to_millisecs(diff_ticks(change_last, gettime())) >= CHANGE_QUIET_MS)
+		n = changeq_take(&changes);
 	_CPU_ISR_Restore(level);
-	return found;
+	if (!n)
+		return false;
+	snprintf(dirname, size, "%s", n->name);
+	free(n);
+	return true;
 }
 
 static void write_block(hbc_netlog_block *block, u32 ip, u16 port) {
