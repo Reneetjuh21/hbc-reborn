@@ -12,7 +12,8 @@ the card as it was; B cancels a download; the server's restart after an error.
 Then updates: their number is on the shop's tile before the shop is opened. An
 older version gets a mark and is updated; one whose program is the shop's, one
 that is newer and one without a version do not.
-Pictures of each screen go to OUTDIR. --only=shop or --only=updates runs half.
+Pictures of each screen go to OUTDIR. --only=shop or --only=updates runs half;
+--only=setting checks Options > App updates, on a fresh start.
 Usage: python3 tests/dolphin/dolphin_shop.py TEST-IMAGE [OUTDIR] [--narrow] [--only=PART]
 """
 import hashlib
@@ -147,6 +148,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     narrow = "--narrow" in sys.argv
     parts = [a[7:] for a in sys.argv if a.startswith("--only=")] or ["shop", "updates"]
+    # Of its own, as it needs a fresh start: --only=setting
     image = pathlib.Path(args[0]).resolve()
     out = pathlib.Path(args[1] if len(args) > 1 else tempfile.mkdtemp(prefix="hbc-shop-"))
     out.mkdir(parents=True, exist_ok=True)
@@ -313,6 +315,41 @@ def main():
             press("b")
             until("and closes", open=False)
 
+        def setting_part():
+            def options():
+                return hbc.status(wii)["options"]
+
+            def go(name):
+                for _ in range(9):
+                    if options()["focus"] == name:
+                        return
+                    press("u")
+                raise AssertionError((name, options()))
+            def choose(old, new):
+                press("1")
+                assert wait_until(lambda: options()["open"], 5), options()
+                time.sleep(0.5)
+                assert options()["update_choice"] == old, options()
+                go("updates_start")   # over the right button of the row below
+                press("a" if new == "start" else "la")
+                assert options()["update_choice"] == new, options()
+                shot(f"30-options-{new}")
+                for _ in range(5):
+                    press("d")
+                if options()["focus"] == "back":
+                    press("l")
+                assert options()["focus"] == "ok", options()
+                press("a")
+                assert wait_until(lambda: not options()["open"], 5) and options()["updates"] == new, options()
+                print(f"  ok: App updates: {new}", flush=True)
+            # At once: the look comes 3 s after the network, but not while Options is open.
+            choose("start", "shop")
+            time.sleep(6)
+            assert not shop()["looked"] and not Handler.seen, (shop(), Handler.seen)
+            choose("shop", "start")
+            until("then it looks", looked=True)
+            assert [path for path, _ in Handler.seen] == ["/api/v4/contents"], Handler.seen
+
         def updates_part():
             for name, (version, same) in ON_CARD.items():
                 tag = f"<version>{version}</version>" if version else ""
@@ -378,6 +415,8 @@ def main():
             time.sleep(1)
             shot("27-no-badge")
 
+        if "setting" in parts:
+            setting_part()
         assert wait_until(lambda: hbc.status(wii)["device"] == "sd", 30)
         time.sleep(3)
         if "shop" in parts:

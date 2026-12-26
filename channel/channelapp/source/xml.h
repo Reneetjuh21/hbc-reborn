@@ -34,6 +34,9 @@ typedef struct {
 	// Options: at the grid's edge. 0 wraps to the next row, 1 turns the page.
 	int edge_paging;
 	int new_badges;
+	// Options: App updates. 1 looks for them once at each start (shop_look()),
+	// 0 only when the shop is opened.
+	int look_updates;
 	// HOME > Controller settings > Sideways remote, kept here (home.c).
 	int sideways_remotes;
 	// A hung network cleanup reloads the channel (netrecovery.h) instead of

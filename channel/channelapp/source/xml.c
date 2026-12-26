@@ -367,6 +367,7 @@ bool settings_load(void) {
 	settings.progress_arc = 0;
 	settings.edge_paging = 0;
 	settings.new_badges = 0;
+	settings.look_updates = 1;
 	settings.sideways_remotes = 0;
 	settings.net_hang_reload = 0;
 	settings.shop_note = 0;
@@ -428,6 +429,7 @@ bool settings_load(void) {
 	settings.progress_arc = _get_elem_int(node, "progress_arc", 0) == 1;
 	settings.edge_paging = _get_elem_int(node, "edge_paging", 0) == 1;
 	settings.new_badges = _get_elem_int(node, "new_badges", 0) == 1;
+	settings.look_updates = _get_elem_int(node, "look_updates", 1) != 0;
 	settings.sideways_remotes = _get_elem_int(node, "sideways_remotes", 0) == 1;
 	settings.net_hang_reload = _get_elem_int(node, "net_hang_reload", 0) == 1;
 	settings.shop_note = _get_elem_int(node, "shop_note", 0) == 1;
@@ -493,6 +495,8 @@ bool settings_save(void) {
 	mxmlNewInteger(node, settings.edge_paging);
 	node = mxmlNewElement(data, "new_badges");
 	mxmlNewInteger(node, settings.new_badges);
+	node = mxmlNewElement(data, "look_updates");
+	mxmlNewInteger(node, settings.look_updates);
 	node = mxmlNewElement(data, "sideways_remotes");
 	mxmlNewInteger(node, settings.sideways_remotes);
 	if (settings.net_hang_reload) {

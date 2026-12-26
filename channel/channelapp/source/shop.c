@@ -722,6 +722,8 @@ void shop_look(void) {
 	static u64 up;
 
 	if (look == LOOK_LATER && !list) {
+		if (!settings.look_updates)
+			return;
 		// Not in the network's first seconds, when the PC may be sending.
 		if (!loader_tcp_initialized()) {
 			up = 0;

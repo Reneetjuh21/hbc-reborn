@@ -695,6 +695,7 @@ void main_real(void) {
 					app_entry_set_prefered(options.device);
 					settings.progress_arc = options.progress_arc;
 					settings.edge_paging = options.edge_paging;
+					settings.look_updates = options.look_updates;
 				}
 
 				continue;
