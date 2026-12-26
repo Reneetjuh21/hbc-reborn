@@ -31,6 +31,7 @@ typedef struct {
 	uint32_t bytes, files;     // unpacked
 	char extra[200];           // "/mame/, /README": what goes outside apps/SLUG
 	bool more;                 // and there is more than fits
+	char other[64];            // a second app's folder, "" for none
 } zipapp_shop;
 // 0; -EPERM for a ZIP with a file (extra) where none may go: saves, BootMii,
 // HBC's own; -EBADMSG for any other ZIP that is not this app.

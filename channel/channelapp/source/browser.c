@@ -509,3 +509,28 @@ void browser_switch_mode(void) {
 		settings.browse_mode = mode;
 }
 
+void browser_set_shop_updates(int updates) {
+	static int shown;
+	widget *w = &v_browser->widgets[first_set ? AE_OFFSET : AE_OFFSET + MAX_TILES];
+	s16 x, y;
+	u32 flags;
+
+	if (updates == shown)
+		return;
+	shown = updates;
+	if (updates)
+		widget_set_shop_badge(updates);
+	shop_item.run_state = updates ? APP_RUN_SHOP : APP_RUN_UNCHANGED;
+	// Drawn again where it is, if it is on the page shown.
+	if (top_offset || !page_shown || !w->layer_count)
+		return;
+	x = w->coords.x;
+	y = w->coords.y;
+	flags = w->flags & (WF_FOCUSED | WF_CURSOR);
+	widget_free(w);
+	if (columns_current == 1)
+		widget_app_entry(w, x, y, 0, &shop_item);
+	else
+		widget_grid_app_entry(w, x, y, 0, &shop_item);
+	widget_set_flag(w, flags, true);
+}

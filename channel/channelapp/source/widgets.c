@@ -22,7 +22,7 @@ static const char *app_entry_default_description;
 #define GLOW_Z 0                         // over the button, under the name
 #define BADGE_GLOW_TAU (13.0f / 3.0f)   // how far the light reaches down, in rows
 
-enum { BADGE_NEW, BADGE_UPDATED, BADGE_INSTALLED, BADGE_COUNT };
+enum { BADGE_NEW, BADGE_UPDATED, BADGE_INSTALLED, BADGE_UPDATE, BADGE_SHOP, BADGE_COUNT };
 
 typedef struct {
 	const char *label;
@@ -118,10 +118,22 @@ static void badge_gen_glow(badge_glow *g, const gfx_entity *button) {
 	g->pixels = pixels;
 }
 
+static char shop_badge[32];
+
+void widget_set_shop_badge(int updates) {
+	if (updates == 1)
+		snprintf(shop_badge, sizeof(shop_badge), "%s", _("1 update"));
+	else
+		snprintf(shop_badge, sizeof(shop_badge), _("%d updates"), updates);
+	badge_gen_pill(&badge_pills[BADGE_SHOP], shop_badge);
+}
+
 static void badge_theme_reinit(void) {
+	badge_gen_pill(&badge_pills[BADGE_SHOP], shop_badge);
 	badge_gen_pill(&badge_pills[BADGE_NEW], _("New"));
 	badge_gen_pill(&badge_pills[BADGE_UPDATED], _("Updated"));
 	badge_gen_pill(&badge_pills[BADGE_INSTALLED], _("Installed"));
+	badge_gen_pill(&badge_pills[BADGE_UPDATE], _("Update"));
 	badge_gen_glow(&badge_glow_grid, theme_gfx[THEME_GRID_APP_ENTRY]);
 	badge_glow_grid.entity.w = GRID_TILE_W;
 	badge_glow_grid.entity.h = GRID_TILE_H;
@@ -471,16 +483,18 @@ static void widget_new_badge(widget *w, const app_entry *entry, badge_glow *glow
 	const badge_pill *bp;
 	const theme_badge_t *colors;
 	bool updated = entry->run_state == APP_RUN_UPDATED;
-	bool installed = entry->run_state == APP_RUN_INSTALLED;
+	bool total = entry->run_state == APP_RUN_SHOP;
+	bool update = total || entry->run_state == APP_RUN_UPDATE;
+	bool shop = update || entry->run_state == APP_RUN_INSTALLED;
 	const badge_glow *glow = updated && glow_src->pixels ? glow_src : NULL;
 	int count, glyphs, n = 0, x;
 	u16 pill_x, text_w;
 
 	memset(l, 0, sizeof(*l));
-	if ((!settings.new_badges && !installed) || entry->run_state == APP_RUN_UNCHANGED || entry->type == AET_THEME)
+	if ((!settings.new_badges && !shop) || entry->run_state == APP_RUN_UNCHANGED || entry->type == AET_THEME)
 		return;
-	bp = &badge_pills[installed ? BADGE_INSTALLED : updated ? BADGE_UPDATED : BADGE_NEW];
-	colors = updated ? &theme.badge_updated : &theme.badge_new;
+	bp = &badge_pills[total ? BADGE_SHOP : update ? BADGE_UPDATE : shop ? BADGE_INSTALLED : updated ? BADGE_UPDATED : BADGE_NEW];
+	colors = updated || update ? &theme.badge_updated : &theme.badge_new;
 	// A tiny theme tile would wrap the u16.
 	x = w->width - BADGE_INSET - bp->pill.w;
 	pill_x = x < 0 ? 0 : x;

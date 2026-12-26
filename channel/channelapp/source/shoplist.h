@@ -33,6 +33,11 @@ typedef struct {
 	shop_category category;
 	uint32_t zip_size, size;          // of the ZIP; unpacked
 	bool nand, deprecated;            // WRITES_TO_NAND, DEPRECATED
+	uint32_t released;                // seconds since 1970, 0: unknown
+	// Its program as the shop has it, to tell whether the card has the same.
+	uint32_t boot_size;
+	uint8_t boot_md5[16];
+	bool boot_known, boot_elf;        // the two above are there; boot.elf, not boot.dol
 } shop_app;
 
 typedef struct shoplist shoplist;

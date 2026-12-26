@@ -59,6 +59,7 @@ test's own docstring: edit the docstring, then run the script.
 | [`test_replug_checks.py`](host/test_replug_checks.py) | Host checks of the replug tests' own logic (tests/lib/replug_checks.py, tests/wii/wii_replug.py): what counts as a device being gone or present, and that the attended Wii test runs only as a bench job and never on a production Wii. |
 | [`test_shopkeys.py`](host/test_shopkeys.py) | The shop's on-screen keyboard: every key can be reached with the D-pad, and what each does to the text. |
 | [`test_shoplist.py`](host/test_shoplist.py) | The shop's app list from its JSON: what is read, sorted and found, and lists that are cut off, damaged or hostile. |
+| [`test_shopversion.py`](host/test_shopversion.py) | The shop's updates: which of two version texts is newer, and MD5 against Python's. |
 | [`test_sideways_remote.py`](host/test_sideways_remote.py) | The agent's Sideways remote (sdk/hbc_agent/sideways.h) on synthetic accelerometer reports: when a remote counts as sideways, and its D-pad turned. |
 | [`test_slotled.py`](host/test_slotled.py) | The slot light library (sdk/slotled) on a PC: brightness, the effect builders and the step engine, and the SYSCONF patcher. |
 | [`test_stationery.py`](host/test_stationery.py) | tools/msgboard/stationery.py: the board data that gives a Message Board letter its own stationery, icon and sound (docs/mboard/storage.md). |

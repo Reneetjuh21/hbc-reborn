@@ -113,7 +113,8 @@ is set up for ([sdk/wc24](../sdk/wc24/README.md)), without the Wii number. `tran
 long for the on-screen transfer line: `scroll`, `bounce` or `truncate`,
 picked at random; `HBCT` with the name in header bytes 4-15 forces one until
 HBC restarts (`hbc.py transfer-style`). `shop` says what the shop
-shows and does (`doing`: `ready`, `search`, `app`, `download`, `install`, ...).
+shows and does (`doing`: `ready`, `search`, `app`, `download`, `install`, ...),
+how many `updates` it found, and whether it `looked` for them since the start.
 `net_fails` counts the failed
 attempts to start the network; `sd:/hbc/netlog.txt` says why. `net_hang` is what a network cleanup
 that never returns inside IOS does: `wait` (the default: the menu carries

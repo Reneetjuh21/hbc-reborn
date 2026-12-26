@@ -46,7 +46,11 @@ int main(int argc, char **argv) {
 	for (k = 0; k < count; ++k) {
 		const shop_app *a = shoplist_get(l, found[k]);
 		put(a->slug); put(a->name); put(a->author); put(a->version); put(a->about); put(a->description);
-		printf("%d\t%u\t%u\t%d%d\n", a->category, a->zip_size, a->size, a->nand, a->deprecated);
+		printf("%d\t%u\t%u\t%d%d", a->category, a->zip_size, a->size, a->nand, a->deprecated);
+		if (argc == 6)
+			printf("\t%u\t%u\t%d%d\t%02x%02x", a->released, a->boot_size, a->boot_known, a->boot_elf,
+					a->boot_md5[0], a->boot_md5[15]);
+		putchar('\n');
 	}
 	shoplist_free(l);
 	return 0;
@@ -101,6 +105,18 @@ class ShopListTest(unittest.TestCase):
             self.assertEqual(self.read(data, step), want)
             self.assertEqual(self.read(data, step, ensure_ascii=False, indent=1), want)
         self.assertEqual(self.read([]), [])
+
+    def test_its_program(self):
+        good = {"size": 5, "hash": "a1" + "0" * 28 + "2f", "url": "https://x/apps/a/boot.ELF"}
+        apps = [app("a", release_date=1714176000)] + [app(s) for s in "bcde"]
+        for a, binary in zip(apps, (good, {**good, "url": "x/boot.dol"}, {**good, "hash": "a1"},
+                                    {**good, "hash": "G" * 32}, {**good, "size": 0})):
+            a["assets"]["binary"] = binary
+        lines = self.raw(json.dumps(apps).encode(), 7, 0, "", "program").split("\n")[1:-1]
+        got = [line.split("\t")[-4:] for line in lines]
+        self.assertEqual(got[0], ["1714176000", "5", "11", "a12f"])
+        self.assertEqual(got[1], ["0", "5", "10", "a12f"])
+        self.assertEqual([g[2] for g in got[2:]], ["01", "01", "01"])
 
     def test_apps_left_out(self):
         bad = ["", ".", "..", "a/b", "a\\b", "a b", "a:b", ".a", "a.", "x" * 64, "a\u0000b", "caf\u00e9"]

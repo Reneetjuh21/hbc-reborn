@@ -48,7 +48,7 @@ EXPORT int t_install(const void *data, size_t len, const char *apps, uint64_t ro
 }
 EXPORT int t_shop_check(const uint8_t *data, size_t len, const char *slug, char *extra, uint32_t *bytes) {
     zipapp_shop i; int r = zipapp_shop_check(data, len, slug, &i);
-    strcpy(extra, i.extra); if (i.more) strcat(extra, " more"); *bytes = i.bytes; return r;
+    strcpy(extra, i.extra); if (i.more) strcat(extra, " more"); if (i.other[0]) { strcat(extra, " other "); strcat(extra, i.other); } *bytes = i.bytes; return r;
 }
 EXPORT int t_shop(const uint8_t *data, size_t len, const char *slug, const char *apps, uint64_t room) {
     return zipapp_shop_install(data, len, slug, apps, room, 1, add, NULL);
@@ -429,11 +429,11 @@ class ZipAppTest(unittest.TestCase):
 
     def test_shop_zip(self):
         size = sum(len(d) for n, d in self.SHOP if "MACOSX" not in n)
-        self.assertEqual(self.shop_check(self.SHOP), (0, "/README, /mame/, /apps/Second/", size))
+        self.assertEqual(self.shop_check(self.SHOP), (0, "/README, /mame/, /apps/Second/ other Second", size))
         self.assertEqual(self.shop_check(APP)[0], -errno.EBADMSG)
         self.assertEqual(self.shop_check(self.SHOP, b"Other")[0], -errno.EBADMSG)   # no boot file of its own
-        self.assertEqual(self.shop_check([(f"folder number {i}/x", b"x") for i in range(40)] + self.SHOP)[1][-5:],
-                         " more")
+        self.assertEqual(self.shop_check([(f"folder number {i}/x", b"x") for i in range(40)] + self.SHOP)[1][-18:],
+                         " more other Second")
         self.fill({})   # not even an apps folder
         self.assertEqual(self.shop(self.SHOP), 0)
         want = {n.replace("Apps/app", "apps/App" if os.name == "nt" else "Apps/app"): d

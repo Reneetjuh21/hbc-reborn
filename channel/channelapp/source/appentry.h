@@ -87,6 +87,10 @@ app_entry *app_entry_add(const char *dirname);
 bool app_entry_remove(app_entry *app);
 
 bool app_entry_is_loading(void);
+// For another thread that reads from the device: while it holds this, nothing
+// is scanned or unmounted. False: there is no device, and nothing to release.
+bool app_entry_hold(void);
+void app_entry_release(void);
 
 #endif
 

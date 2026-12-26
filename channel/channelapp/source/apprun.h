@@ -7,7 +7,10 @@ typedef enum {
 	APP_RUN_NEW = 0,
 	APP_RUN_UNCHANGED,
 	APP_RUN_UPDATED,
-	APP_RUN_INSTALLED   // only the shop's tiles (shop.c): on this card already
+	// Only the shop's tiles (shop.c): on this card already; and older than there.
+	APP_RUN_INSTALLED,
+	APP_RUN_UPDATE,
+	APP_RUN_SHOP        // the shop's own tile: how many of those there are
 } app_run_state;
 
 // Options > App badges. One text file per device, <root>/hbc/apps_seen.txt

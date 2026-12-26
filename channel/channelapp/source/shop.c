@@ -14,6 +14,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/stat.h>
+
 #include <ogcsys.h>
 #include <ogc/lwp_watchdog.h>
 #include <ogc/semaphore.h>
@@ -31,11 +33,13 @@
 #include "i18n.h"
 #include "loader.h"
 #include "manage.h"
+#include "md5.h"
 #include "netlog.h"
 #include "panic.h"
 #include "shop.h"
 #include "shopkeys.h"
 #include "shoplist.h"
+#include "shopversion.h"
 #include "tex.h"
 #include "theme.h"
 #include "view.h"
@@ -54,6 +58,8 @@
 #define LIST_MAX (4 * 1024 * 1024)
 #define ICON_MAX (256 * 1024)
 #define SEARCH_MAX 25
+#define LOOK_AFTER 3000              // ms
+#define CHECK_STEP (32 * 1024)      // read from the card at a time
 
 #define COLUMNS (widescreen ? 5 : 4)
 #define ROWS 3
@@ -61,7 +67,10 @@
 #define PAGE (COLUMNS * ROWS)
 #define BAR_Y 40
 #define BAR_H 36
-#define BAR_KEYS (SHOP_CATEGORIES + 1)      // the categories, then Search
+// The categories, then these two.
+#define BAR_UPDATES SHOP_CATEGORIES
+#define BAR_SEARCH (SHOP_CATEGORIES + 1)
+#define BAR_KEYS (SHOP_CATEGORIES + 2)
 #define TILES_Y 84
 #define NOTE_Y 384
 #define ARROW 40
@@ -85,7 +94,7 @@
 #define STACK (32 * 1024)
 #define PRIO 40             // under the menu, over the avatar
 
-enum { JOB_NONE, JOB_LIST, JOB_ICON, JOB_ZIP, JOB_CLOSE, JOB_EXIT };
+enum { JOB_NONE, JOB_LIST, JOB_ICON, JOB_ZIP, JOB_CHECK, JOB_CLOSE, JOB_EXIT };
 
 static struct {
 	volatile int kind;      // JOB_NONE once it is done
@@ -93,11 +102,13 @@ static struct {
 	char path[2 * SHOP_SLUG_MAX + 40];
 	u8 *data;               // JOB_ICON and JOB_ZIP: where it goes
 	u32 size;
+	const shop_app *app;    // JOB_CHECK: whose program path should be
 	volatile u32 got;
 	shoplist *list;         // JOB_LIST: made by the thread
 	gfx_entity *icon;       // JOB_ICON
 } job;
 
+static volatile bool stop_check;
 static lwp_t thread = LWP_THREAD_NULL;
 static sem_t wake;
 static u8 stack[STACK] ATTRIBUTE_ALIGN(32);
@@ -114,6 +125,50 @@ static int to_memory(void *arg, const uint8_t *data, size_t size) {
 	memcpy(job.data + job.got, data, size);
 	job.got += size;
 	return 0;
+}
+
+static u8 check_data[CHECK_STEP] ATTRIBUTE_ALIGN(32);
+
+// Whether the program on the card is the shop's: 1, 0, or -errno.
+static int compare_program(void) {
+	const shop_app *a = job.app;
+	struct stat st;
+	md5_state md5;
+	u8 sum[16];
+	size_t n;
+	FILE *f;
+
+	if (stat(job.path, &st))
+		return errno == ENOENT ? 0 : -errno;
+	if ((u64) st.st_size != a->boot_size)
+		return 0;
+	f = fopen(job.path, "rb");
+	if (!f)
+		return -errno;
+	setvbuf(f, NULL, _IONBF, 0);
+	md5_begin(&md5);
+	while (!stop_check && (n = fread(check_data, 1, CHECK_STEP, f)) > 0) {
+		md5_add(&md5, check_data, n);
+		job.got += n;
+	}
+	n = ferror(f);
+	fclose(f);
+	if (stop_check)
+		return -ECANCELED;
+	if (n || job.got != a->boot_size)
+		return -EIO;
+	md5_end(&md5, sum);
+	return !memcmp(sum, a->boot_md5, sizeof(sum));
+}
+
+static int check_program(void) {
+	int r;
+
+	if (!app_entry_hold())        // or the card could be unmounted meanwhile
+		return -ENODEV;
+	r = compare_program();
+	app_entry_release();
+	return r;
 }
 
 static void *worker_body(void *arg) __attribute__((noinline));
@@ -156,6 +211,10 @@ static void *worker_body(void *arg) {
 			r = http_get(&conn, job.path, job.size, NULL, to_memory, NULL);
 			break;
 
+		case JOB_CHECK:
+			r = check_program();
+			break;
+
 		case JOB_CLOSE:
 		case JOB_EXIT:
 			http_close(&conn);
@@ -175,11 +234,20 @@ static bool idle(void) {
 // Only when idle.
 static void start(int kind) {
 	job.got = 0;
+	// Left by a job that nobody waited for.
+	tex_free(job.icon);
 	job.icon = NULL;
+	shoplist_free(job.list);
 	job.list = NULL;
 	httpnet_cancel(false);
+	stop_check = false;
 	job.kind = kind;
 	LWP_SemPost(wake);
+}
+
+static void cancel(void) {
+	stop_check = true;
+	httpnet_cancel(true);
 }
 
 // Until the thread has nothing to do; false when it did not finish in time.
@@ -220,6 +288,13 @@ static int found_count, page;
 static shop_category category;
 static char search[SEARCH_MAX];
 
+// What the shop has against what is on the card.
+enum { UP_NONE, UP_CHECK, UP_READY, UP_OLDER };   // CHECK: newer, unless the program is the same
+static u8 update[SHOP_APPS_MAX];
+static int updates;         // how many are UP_READY
+static bool only_updates;   // shown, in place of a category
+static int check_app = -1;  // the job's
+
 typedef struct {
 	int app;                // -1: free
 	gfx_entity *icon;       // NULL: it has none
@@ -233,7 +308,7 @@ static u8 *icon_data;
 static view *v;
 static app_entry tile_app[MAX_TILES];
 static meta_info tile_meta[MAX_TILES];
-static gfx_entity bar_pic, bar_focus, key_pic, key_focus, wide_pic, wide_focus, arrows[4];
+static gfx_entity bar_pic[BAR_KEYS], bar_focus[BAR_KEYS], key_pic, key_focus, wide_pic, wide_focus, arrows[4];
 
 // What HBCS shows.
 static volatile bool open_now;
@@ -277,7 +352,9 @@ static void size_text(char *out, size_t size, u32 bytes) {
 		snprintf(out, size, "%u KB", (unsigned) (bytes + 1023) / 1024);
 }
 
-static const char *category_name(int c) {
+static const char *bar_name(int c) {
+	static char text[32];
+
 	switch (c) {
 	case SHOP_ALL: return _("All");
 	case SHOP_GAMES: return _("Games");
@@ -285,6 +362,11 @@ static const char *category_name(int c) {
 	case SHOP_UTILITIES: return _("Utilities");
 	case SHOP_MEDIA: return _("Media");
 	case SHOP_DEMOS: return _("Demos");
+	case BAR_UPDATES:
+		if (!updates || only_updates)   // the title has the number then
+			return _("Updates");
+		snprintf(text, sizeof(text), "%s (%d)", _("Updates"), updates);
+		return text;
 	default: return _("Search");
 	}
 }
@@ -295,17 +377,33 @@ static void label(int i, s16 x, s16 y, const char *text, u16 w, font_xalign alig
 		widget_label(&v->widgets[i], x, y, 1, text, w, align, FA_EM_CENTERED, font);
 }
 
+static bool bar_on(int c) {
+	return c == BAR_UPDATES ? only_updates : c == BAR_SEARCH ? search[0] != 0 :
+			!only_updates && c == (int) category;
+}
+
+// Each button as wide as its text needs, and an equal share of the rest.
 static void draw_bar(void) {
-	int i, step = (view_width - 32) / BAR_KEYS;
+	int i, x = 16, room = view_width - 32, spare = room, need[BAR_KEYS], w_on, w_off;
 	s8 focus = v->focus;
 
 	for (i = 0; i < BAR_KEYS; ++i) {
+		// Either way, so that the bar stays as it is when another is chosen.
+		w_off = font_get_string_width(FONT_HINT, bar_name(i), -1);
+		w_on = font_get_string_width(FONT_LABEL, i == BAR_UPDATES ? _("Updates") : bar_name(i), -1);
+		need[i] = (w_on > w_off ? w_on : w_off) + 12 + 4;   // the margins; the gap
+		spare -= need[i];
+	}
+	for (i = 0; i < BAR_KEYS; ++i) {
+		int step = spare >= 0 ? need[i] + spare / BAR_KEYS : room / BAR_KEYS;
 		widget *w = &v->widgets[W_BAR + i];
-		bool on = i < SHOP_CATEGORIES ? i == (int) category : search[0] != 0;
 
+		gfx_resized(&bar_pic[i], theme_gfx[THEME_BUTTON_TINY], step - 4, BAR_H);
+		gfx_resized(&bar_focus[i], theme_gfx[THEME_BUTTON_TINY_FOCUS], step - 4, BAR_H);
 		widget_free(w);
-		widget_picture_button(w, 16 + (view_width - 32 - step * BAR_KEYS) / 2 + i * step, BAR_Y, 1,
-				&bar_pic, &bar_focus, on ? FONT_LABEL : FONT_HINT, category_name(i));
+		widget_picture_button(w, x + 2, BAR_Y, 1, &bar_pic[i], &bar_focus[i],
+				bar_on(i) ? FONT_LABEL : FONT_HINT, bar_name(i));
+		x += step;
 		if (focus == W_BAR + i)
 			widget_set_flag(w, WF_FOCUSED, true);
 	}
@@ -328,7 +426,8 @@ static void draw_tile(int cell) {
 	e->dirname = (char *) a->slug;
 	e->meta = &tile_meta[cell];
 	e->meta->name = (char *) a->name;
-	e->run_state = app_entry_find(e->dirname) ? APP_RUN_INSTALLED : APP_RUN_UNCHANGED;
+	e->run_state = update[found[n]] == UP_READY ? APP_RUN_UPDATE :
+			app_entry_find(e->dirname) ? APP_RUN_INSTALLED : APP_RUN_UNCHANGED;
 	slot = slot_of(found[n]);
 	if (slot) {
 		slot->used = ++use_count;
@@ -356,11 +455,21 @@ static void draw_page(void) {
 	widget_set_flag(&v->widgets[W_NEXT], WF_VISIBLE, state == ST_READY && page < pages() - 1);
 	if (state != ST_READY)
 		snprintf(text, sizeof(text), "%s", _("Shop"));
+	else if (only_updates)
+		snprintf(text, sizeof(text), _("Updates for your apps: %d"), found_count);
 	else if (search[0])
 		snprintf(text, sizeof(text), _("Shop: %d found for \"%s\""), found_count, search);
 	else
 		snprintf(text, sizeof(text), _("Shop: %d apps"), found_count);
 	label(W_TITLE, 32, 28, text, view_width - 64, FA_CENTERED, FONT_DLGTITLE);
+}
+
+static int checking(void) {
+	int i, n = 0;
+
+	for (i = 0; list && i < shoplist_count(list); ++i)
+		n += update[i] == UP_CHECK;
+	return n;
 }
 
 // The line in the middle, when there are no tiles.
@@ -383,7 +492,8 @@ static void draw_text(void) {
 		break;
 	case ST_READY:
 		if (!found_count)
-			snprintf(text, sizeof(text), "%s", _("No apps found."));
+			snprintf(text, sizeof(text), "%s", !only_updates ? _("No apps found.") :
+					checking() ? _("Looking for updates...") : _("No updates for your apps."));
 		break;
 	}
 	label(W_TEXT, 32, 220, text, view_width - 64, FA_CENTERED, FONT_APPNAME);
@@ -399,9 +509,25 @@ static void set_state(shop_state to) {
 	draw_text();
 }
 
+static void collect(void) {
+	int i, n = 0;
+
+	found_count = 0;
+	if (!list)
+		return;
+	if (!only_updates) {
+		found_count = shoplist_find(list, category, search, found, SHOP_APPS_MAX);
+		return;
+	}
+	for (i = 0; i < shoplist_count(list); ++i)
+		if (update[i] == UP_READY)
+			found[n++] = i;
+	found_count = n;
+}
+
 static void find(void) {
 	page = 0;
-	found_count = list ? shoplist_find(list, category, search, found, SHOP_APPS_MAX) : 0;
+	collect();
 	if (v->focus >= W_TILE)
 		view_set_focus(v, W_TILE);
 	draw_bar();
@@ -418,6 +544,115 @@ static void turn(int by) {
 	draw_page();
 	if (f >= W_TILE + on_page())
 		view_set_focus(v, W_TILE + on_page() - 1);
+}
+
+// ---- Updates -----------------------------------------------------------------------
+
+// Whether the shop has a newer one of this app, as far as the versions say.
+static void judge(int app) {
+	const shop_app *a = shoplist_get(list, app);
+	app_entry *e = app_entry_find((char *) a->slug);
+	int r;
+
+	update[app] = UP_NONE;
+	if (!e || e->type == AET_THEME || !e->meta || !e->meta->version || !e->meta->version[0] ||
+			!a->version[0])
+		return;
+	r = shop_version_compare(e->meta->version, e->meta->release_date, a->version, a->released);
+	if (r < 0)
+		update[app] = UP_OLDER;
+	else if (r > 0 && a->boot_known)
+		update[app] = UP_CHECK;
+}
+
+// The names and versions on the card, as a number that changes with them.
+static u32 card_apps(void) {
+	u32 sum = 1, h, i;
+	const char *p;
+
+	for (i = 0; i < entry_count; ++i) {
+		h = 5381;
+		for (p = entries[i]->dirname; *p; ++p)
+			h = h * 33 + (u8) *p;
+		if (entries[i]->meta && entries[i]->meta->version)
+			for (p = entries[i]->meta->version; *p; ++p)
+				h = h * 33 + (u8) *p;
+		sum += h * 2654435761u;   // in any order
+	}
+	return sum;
+}
+
+// All of them, if any app came, went or changed since the last time.
+static void judge_all(void) {
+	static const shoplist *last_list;
+	static u32 last;
+	u32 now = card_apps();
+	int i;
+
+	if (last_list == list && last == now)
+		return;
+	last_list = list;
+	last = now;
+	updates = 0;
+	check_app = -1;
+	for (i = 0; i < shoplist_count(list); ++i)
+		judge(i);
+}
+
+// After an app's state changed: the bar, and its tile or the list of updates.
+static void updates_changed(int app) {
+	int i;
+
+	for (i = updates = 0; i < shoplist_count(list); ++i)
+		updates += update[i] == UP_READY;
+	if (!v)                       // the shop is closed: shop_look()
+		return;
+	draw_bar();
+	if (!only_updates) {
+		for (i = 0; i < on_page(); ++i)
+			if (found[page * PAGE + i] == app)
+				draw_tile(i);
+		return;
+	}
+	collect();
+	if (page >= pages())
+		page = pages() - 1;
+	draw_page();
+	draw_text();
+	if (v->focus >= W_TILE + on_page())
+		view_set_focus(v, on_page() ? W_TILE + on_page() - 1 : W_BAR + BAR_UPDATES);
+}
+
+static void take_check(void) {
+	int app = check_app;
+
+	if (app < 0 || !idle())
+		return;
+	check_app = -1;
+	update[app] = job.result ? UP_NONE : UP_READY;
+	if (job.result < 0)
+		hlog("Shop: %s could not be read (%d)\n", job.path, job.result);
+	updates_changed(app);
+}
+
+// Some lists name another version than the app's own meta.xml does: those
+// would be updates for good, so the program itself is compared.
+static void next_check(void) {
+	char root[16];
+	int i;
+
+	if (!idle() || icon_app >= 0 || check_app >= 0 || !app_entry_get_path(root))
+		return;
+	for (i = 0; i < shoplist_count(list); ++i) {
+		if (update[i] != UP_CHECK)
+			continue;
+		job.app = shoplist_get(list, i);
+		snprintf(job.path, sizeof(job.path), "%s:%s/%s/%s", root, app_path, job.app->slug,
+				job.app->boot_elf ? app_fn_boot_elf : app_fn_boot_dol);
+		check_app = i;
+		start(JOB_CHECK);
+		return;
+	}
 }
 
 // ---- Icons -------------------------------------------------------------------------
@@ -479,6 +714,49 @@ static void drop_icons(void) {
 	}
 }
 
+// ---- While the shop is closed ----------------------------------------------------------
+
+static enum { LOOK_LATER, LOOK_LIST, LOOK_DONE } look;
+
+void shop_look(void) {
+	static u64 up;
+
+	if (look == LOOK_LATER && !list) {
+		// Not in the network's first seconds, when the PC may be sending.
+		if (!loader_tcp_initialized()) {
+			up = 0;
+			return;
+		}
+		if (!up)
+			up = gettime();
+		if (diff_msec(up, gettime()) < LOOK_AFTER || !thread_ready() || !idle())
+			return;
+		snprintf(job.path, sizeof(job.path), "/api/v4/contents");
+		start(JOB_LIST);
+		look = LOOK_LIST;
+	}
+	if (!idle())
+		return;
+	if (look == LOOK_LIST) {
+		// Once a run: without an answer there is no number, and the shop asks again.
+		look = LOOK_DONE;
+		list = job.list;
+		job.list = NULL;
+		hlog("Shop: looked for updates, %d apps (%d)\n", list ? shoplist_count(list) : 0, job.result);
+		start(JOB_CLOSE);
+		return;
+	}
+	if (!list || app_entry_is_loading())
+		return;
+	judge_all();
+	take_check();
+	next_check();
+}
+
+int shop_updates(void) {
+	return updates;
+}
+
 // ---- Each frame ----------------------------------------------------------------------
 
 // The network's side, between frames.
@@ -506,6 +784,7 @@ static void work(void) {
 			job.list = NULL;
 			hlog("Shop: %d apps, %u bytes\n", shoplist_count(list), (unsigned) job.got);
 			state = ST_READY;
+			judge_all();
 			find();
 			set_state(ST_READY);
 			view_set_focus(v, W_TILE);
@@ -520,7 +799,9 @@ static void work(void) {
 		break;
 	case ST_READY:
 		take_icon();
+		take_check();
 		next_icon();
+		next_check();
 		break;
 	}
 }
@@ -563,8 +844,9 @@ static void show_keys(void) {
 	widget_picture_button(&k->widgets[2 + SK_DONE], w - 12 - wide_pic.w, 40 + SK_ROWS * KEY_H, 1,
 			&wide_pic, &wide_focus, FONT_LABEL, _("Done"));
 	// Through every category, as whoever types a name does not know its.
-	if (category != SHOP_ALL) {
+	if (category != SHOP_ALL || only_updates) {
 		category = SHOP_ALL;
+		only_updates = false;
 		find();
 	}
 	keys_text(k);
@@ -629,7 +911,7 @@ static bool download(const shop_app *a) {
 		loader_signal_threads();
 		if (!canceled && ((bu & PADS_B) || main_exit_asked())) {
 			canceled = true;
-			httpnet_cancel(true);
+			cancel();
 		}
 	}
 	dialog_fade(d, false);
@@ -652,7 +934,9 @@ static bool download(const shop_app *a) {
 }
 
 // The ZIP is in data: asks, and installs it.
-static bool unpack(const shop_app *a, u8 *data, u32 size) {
+static bool unpack(int app, u8 *data, u32 size) {
+	const shop_app *a = shoplist_get(list, app);
+	app_entry *e;
 	char text[1024], amount[24];
 	zipapp_shop info;
 	int r = zipapp_shop_check(data, size, a->slug, &info), n;
@@ -670,12 +954,26 @@ static bool unpack(const shop_app *a, u8 *data, u32 size) {
 		return false;
 	}
 	size_text(amount, sizeof(amount), info.bytes);
-	n = snprintf(text, sizeof(text), _("Install %s?\n%s of free space are required."), a->name, amount);
+	e = app_entry_find((char *) a->slug);
+	if (e && update[app] == UP_READY)
+		n = snprintf(text, sizeof(text), _("Update %s from version %.40s to %.40s?\n"
+				"%s of free space are required."), a->name, e->meta->version, a->version, amount);
+	else
+		n = snprintf(text, sizeof(text), _("Install %s?\n%s of free space are required."), a->name,
+				amount);
 	if (info.extra[0])
 		n += snprintf(text + n, sizeof(text) - n, _("\n\nIt also comes with files outside its own folder:\n%s%s"),
 				info.extra, info.more ? ", ..." : "");
-	if (app_entry_find((char *) a->slug))
-		snprintf(text + n, sizeof(text) - n, "\n\n%s", _("It is installed already: its files are "
+	// Only where there is none yet (zipapp.c).
+	if (info.other[0] && app_entry_find(info.other))
+		n += snprintf(text + n, sizeof(text) - n, _("\n%s is on the card already and stays as it is."),
+				info.other);
+	if (e && update[app] == UP_OLDER)
+		n += snprintf(text + n, sizeof(text) - n, _("\n\nThe shop's version, %.40s, is older than "
+				"yours, %.40s."), a->version, e->meta->version);
+	if (e)
+		snprintf(text + n, sizeof(text) - n, "\n\n%s", update[app] == UP_READY ?
+				_("Files it made, such as saves, stay.") : _("It is installed already: its files are "
 				"replaced. Files it made, such as saves, stay."));
 	if (show_message(v, DLGMT_CONFIRM, DLGB_YESNO, text, 0) != 0)
 		return false;
@@ -694,7 +992,8 @@ static bool unpack(const shop_app *a, u8 *data, u32 size) {
 	return false;
 }
 
-static bool install(const shop_app *a) {
+static bool install(int app) {
+	const shop_app *a = shoplist_get(list, app);
 	char root[16];
 	u8 *data;
 	bool ok;
@@ -704,12 +1003,12 @@ static bool install(const shop_app *a) {
 		return false;
 	}
 	// An icon on its way first: the thread does one thing at a time.
-	httpnet_cancel(true);
+	cancel();
 	if (!settle(3000)) {
 		say(DLGMT_ERROR, _("The network does not respond. Try again later."));
 		return false;
 	}
-	icon_app = -1;
+	icon_app = check_app = -1;
 	tex_free(job.icon);
 	job.icon = NULL;
 	data = blob_alloc(a->zip_size);
@@ -720,7 +1019,7 @@ static bool install(const shop_app *a) {
 	}
 	job.data = data;
 	job.size = a->zip_size;
-	ok = download(a) && unpack(a, data, job.got);
+	ok = download(a) && unpack(app, data, job.got);
 	blob_free(data);
 	if (ok) {
 		app_entry_add(a->slug);
@@ -742,13 +1041,18 @@ static view *details(int app, char *text, size_t size) {
 	u16 ym = 48 + APP_ENTRY_ICON_HEIGHT + 8, gap = (dw - bw * 2) / 3;
 	view *d = view_new(D_WIDGETS, v, (view_width - dw) / 2, 44, TEX_LAYER_DIALOGS, PADS_B);
 	char line[SHOP_NAME_MAX + 32], zip[24], whole[24];
+	app_entry *e;
 
 	widget_image(&d->widgets[D_BACK_PIC], 0, 0, 0, theme_gfx[THEME_DIALOG], NULL, false, NULL);
 	widget_label(&d->widgets[D_NAME], 32, 16, 1, a->name, dw - 64, FA_CENTERED, FA_ASCENDER,
 			FONT_DLGTITLE);
 	if (slot && slot->icon)
 		widget_image(&d->widgets[D_ICON], 32, 48, 1, slot->icon, NULL, false, NULL);
-	snprintf(line, sizeof(line), _("Version: %s"), a->version);
+	e = app_entry_find((char *) a->slug);
+	if (e && (update[app] == UP_READY || update[app] == UP_OLDER))
+		snprintf(line, sizeof(line), _("Version: %.40s (yours: %.40s)"), a->version, e->meta->version);
+	else
+		snprintf(line, sizeof(line), _("Version: %s"), a->version);
 	widget_label(&d->widgets[D_VERSION], 48 + APP_ENTRY_ICON_WIDTH, 72, 1, line,
 			dw - 72 - APP_ENTRY_ICON_WIDTH, FA_LEFT, FA_DESCENDER, FONT_LABEL);
 	snprintf(line, sizeof(line), _("Author: %s"), a->author);
@@ -762,7 +1066,7 @@ static view *details(int app, char *text, size_t size) {
 			a->description[0] ? a->description : a->about);
 	widget_memo_deco(&d->widgets[D_MEMO], 32, ym, 1, dw - 64, yb - ym - 8, text, FA_LEFT);
 	widget_button(&d->widgets[D_INSTALL], gap, yb, 1, BTN_TINY,
-			app_entry_find((char *) a->slug) ? _("Reinstall") : _("Install"));
+			!e ? _("Install") : update[app] == UP_READY ? _("Update") : _("Reinstall"));
 	widget_button(&d->widgets[D_CLOSE], gap * 2 + bw, yb, 1, BTN_TINY, _("Back"));
 	view_set_focus(d, D_INSTALL);
 	return d;
@@ -775,7 +1079,7 @@ static bool show_app(int cell) {
 	size_t size = SHOP_DESC_MAX + 512;
 	char *text = malloc(size);
 	u8 fhw = font_get_y_spacing(FONT_MEMO);
-	bool go = false, ok;
+	bool go = false, ok, updated;
 	u32 bd, bu;
 	view *d;
 
@@ -814,10 +1118,12 @@ static bool show_app(int cell) {
 	dialog_fade(d, false);
 	view_free(d);
 	free(text);
-	ok = go && install(a);
+	updated = update[app] == UP_READY;
+	ok = go && install(app);
 	if (ok) {
-		draw_tile(cell);
-		say(DLGMT_INFO, _("Installed. You find it in the list of apps."));
+		judge(app);
+		updates_changed(app);
+		say(DLGMT_INFO, updated ? _("Updated.") : _("Installed. You find it in the list of apps."));
 	}
 	detail_slug[0] = 0;
 	doing = "ready";
@@ -830,10 +1136,8 @@ static void make_view(void) {
 	static const int pics[4] = { THEME_ARROW_LEFT, THEME_ARROW_LEFT_FOCUS, THEME_ARROW_RIGHT,
 			THEME_ARROW_RIGHT_FOCUS };
 	gfx_entity *tiny = theme_gfx[THEME_BUTTON_TINY], *tiny_focus = theme_gfx[THEME_BUTTON_TINY_FOCUS];
-	int i, x, bar_w = (view_width - 32) / BAR_KEYS - 4;
+	int i, x;
 
-	gfx_resized(&bar_pic, tiny, bar_w, BAR_H);
-	gfx_resized(&bar_focus, tiny_focus, bar_w, BAR_H);
 	gfx_resized(&key_pic, tiny, 52, KEY_H - 2);
 	gfx_resized(&key_focus, tiny_focus, 52, KEY_H - 2);
 	gfx_resized(&wide_pic, tiny, 176, KEY_H - 2);
@@ -922,10 +1226,14 @@ static bool press(char *dirname, size_t size) {
 			set_state(ST_NETWORK);
 	} else if (state != ST_READY) {
 		;
-	} else if (f == W_BAR + SHOP_CATEGORIES) {
+	} else if (f == W_BAR + BAR_SEARCH) {
 		show_keys();
+	} else if (f == W_BAR + BAR_UPDATES) {
+		only_updates = true;
+		find();
 	} else if (f >= W_BAR && f < W_TILE) {
 		category = f - W_BAR;
+		only_updates = false;
 		find();
 	} else if (f >= W_TILE && f < W_TILE + on_page()) {
 		const char *slug = shoplist_get(list, found[page * PAGE + f - W_TILE])->slug;
@@ -952,17 +1260,21 @@ bool shop_show(char *dirname, size_t size) {
 	icon_data = memalign(32, ICON_MAX);
 	page = found_count = 0;
 	category = SHOP_ALL;
+	only_updates = false;
 	search[0] = 0;
 	repeat.held = 0;
 	make_view();
 	open_now = true;
 	if (list) {
 		state = ST_READY;
+		judge_all();
 		find();
 		set_state(ST_READY);
 		view_set_focus(v, W_TILE);
 	} else {
-		set_state(ST_NETWORK);
+		// The list may be on its way already.
+		set_state(look == LOOK_LIST ? ST_LOADING : ST_NETWORK);
+		look = LOOK_DONE;
 	}
 
 	if (!settings.shop_note) {
@@ -999,7 +1311,7 @@ bool shop_show(char *dirname, size_t size) {
 	v = NULL;
 	// The connection is not left open. A thread that IOS holds up is left to
 	// finish: what it writes to stays.
-	httpnet_cancel(true);
+	cancel();
 	if (settle(1000)) {
 		tex_free(job.icon);
 		job.icon = NULL;
@@ -1013,7 +1325,7 @@ bool shop_show(char *dirname, size_t size) {
 		hlog("Shop: closed while the network did not respond\n");
 	}
 	icon_data = NULL;
-	icon_app = -1;
+	icon_app = check_app = -1;
 	drop_icons();
 	open_now = false;
 	doing = "closed";
@@ -1021,9 +1333,11 @@ bool shop_show(char *dirname, size_t size) {
 }
 
 void shop_deinit(void) {
+	shoplist *old;
+
 	if (thread == LWP_THREAD_NULL)
 		return;
-	httpnet_cancel(true);
+	cancel();
 	if (!settle(1000))
 		return;
 	start(JOB_EXIT);
@@ -1032,15 +1346,17 @@ void shop_deinit(void) {
 	LWP_JoinThread(thread, NULL);
 	thread = LWP_THREAD_NULL;
 	LWP_SemDestroy(wake);
-	shoplist_free(list);
-	list = NULL;
+	old = list;
+	list = NULL;                  // first: HBCS may still ask
+	shoplist_free(old);
 }
 
 int shop_status_json(char *buf, int size) {
 	return snprintf(buf, size, ",\"shop\":{\"open\":%s,\"doing\":\"%s\",\"apps\":%d,\"found\":%d,"
 			"\"page\":%d,\"search\":\"%s\",\"category\":%d,\"app\":\"%s\",\"got\":%u,\"error\":%d,"
-			"\"installs\":%d}",
+			"\"installs\":%d,\"updates\":%d,\"only_updates\":%s,\"checking\":%d,\"looked\":%s}",
 			open_now ? "true" : "false", doing, open_now && list ? shoplist_count(list) : 0,
 			open_now ? found_count : 0, page + 1, search, category, detail_slug,
-			(unsigned) job.got, last_error, installs);
+			(unsigned) job.got, last_error, installs, updates, only_updates ? "true" : "false", checking(),
+			look == LOOK_LATER ? "false" : "true");
 }

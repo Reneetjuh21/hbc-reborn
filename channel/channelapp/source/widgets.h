@@ -101,6 +101,8 @@ void widget_button (widget *w, s16 x, s16 y, s16 z,
 					button_size size, const char *caption);
 // A button with pictures of its own, of any size (gfx_resized); they stay the
 // caller's.
+// What APP_RUN_SHOP's badge says.
+void widget_set_shop_badge(int updates);
 void widget_picture_button(widget *w, s16 x, s16 y, s16 z, gfx_entity *tex,
 						gfx_entity *tex_focus, font_id font, const char *caption);
 void widget_button_scale(widget *w, f32 scale);

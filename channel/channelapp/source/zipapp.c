@@ -624,8 +624,12 @@ int zipapp_shop_check(const uint8_t *data, size_t data_len, const char *slug, zi
 		} else if (to == TO_FOLDER) {
 			*strchr(name, '/') = 0;
 			info->more |= !note_extra(info, name, true);
-		} else
-			info->more |= !note_extra(info, unit, strchr(unit, '/') != NULL);
+		} else {
+			p = strchr(unit, '/');
+			if (p && !info->other[0])
+				snprintf(info->other, sizeof(info->other), "%s", p + 1);
+			info->more |= !note_extra(info, unit, p != NULL);
+		}
 	}
 	if (boots && total <= UINT32_MAX) {
 		info->bytes = total;

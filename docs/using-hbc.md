@@ -92,7 +92,12 @@ The **Shop** tile is always first in the app list. It lists the apps of the
 - Apps go to the device the app list shows. Some also bring folders of their own,
   such as `/mame/`; the shop names them before it installs.
 - Installing an app again replaces its files and keeps those it made, such as saves.
-  There is no list of updates yet.
+- An installed app that is older than the shop's is marked **Update**; **Updates** in
+  the bar lists them. Its page shows both versions. Only apps whose folder has the
+  shop's name can be found.
+- The Shop tile says how many updates there are. For that the channel gets the shop's
+  list (some 480 KB) once at each start, a few seconds after the network is up. It sends
+  nothing about your Wii or your apps, and installs nothing by itself.
 - Deleting is done in the app list, and leaves an app's folders outside `/apps`.
 - The connection is not encrypted: use the shop on a network you trust.
 - An app whose ZIP does not fit in the Wii's memory has to be installed with a computer.

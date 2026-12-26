@@ -554,6 +554,8 @@ void main_real(void) {
 				added = app_entry_add(changed);
 				reload = true;
 			}
+			shop_look();
+			browser_set_shop_updates(shop_updates());
 			// The network's failed starts, to the card (netlog.h).
 			if (netlog_pending() && !app_entry_is_loading()) {
 				char root[16];

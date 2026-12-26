@@ -143,6 +143,21 @@ static uint32_t number(const char *s) {
 	return v;
 }
 
+static bool md5_of(const char *s, uint8_t out[16]) {
+	int i, c, d;
+
+	if (strlen(s) != 32)
+		return false;
+	for (i = 0; i < 32; ++i) {
+		c = s[i];
+		d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+		if (d < 0)
+			return false;
+		out[i / 2] = out[i / 2] << 4 | d;
+	}
+	return true;
+}
+
 // ---- What the values mean -----------------------------------------------------
 
 // Whether the value being read is at this path inside an app.
@@ -191,9 +206,17 @@ static void value(shoplist *l, bool string) {
 			a->size = number(t);
 		else if (here(l, "assets", "archive", "size"))
 			a->zip_size = number(t);
+		else if (here(l, "assets", "binary", "size"))
+			a->boot_size = number(t);
+		else if (here(l, "release_date", NULL, NULL))
+			a->released = number(t);
 	} else if (here(l, "slug", NULL, NULL)) {
 		l->app_ok = !l->cut && slug_ok(t);
 		a->slug = l->app_ok ? keep(l, t) : "";
+	} else if (here(l, "assets", "binary", "hash")) {
+		a->boot_known = !l->cut && md5_of(t, a->boot_md5);
+	} else if (here(l, "assets", "binary", "url")) {
+		a->boot_elf = l->len > 4 && !strcasecmp(t + l->len - 4, ".elf");
 	} else if (here(l, "category", NULL, NULL)) {
 		a->category = category_of(t);
 	} else if (here(l, "description", "long", NULL)) {
@@ -234,6 +257,8 @@ static void app_ends(shoplist *l) {
 		l->error = -EFBIG;
 		return;
 	}
+	if (!l->app.boot_size)
+		l->app.boot_known = false;
 	if (!l->app.name[0])
 		l->app.name = l->app.slug;
 	l->apps[l->count++] = l->app;

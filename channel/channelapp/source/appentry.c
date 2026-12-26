@@ -1031,6 +1031,20 @@ app_entry *app_entry_find(char *dirname) {
 	return NULL;
 }
 
+bool app_entry_hold(void) {
+	if (!ta_ae.running)
+		return false;
+	LWP_MutexLock(ta_ae.cmutex);
+	if (device_active >= 0)
+		return true;
+	LWP_MutexUnlock(ta_ae.cmutex);
+	return false;
+}
+
+void app_entry_release(void) {
+	LWP_MutexUnlock(ta_ae.cmutex);
+}
+
 bool app_entry_is_loading(void) {
 	if (!ta_ae.running)
 		return false;
